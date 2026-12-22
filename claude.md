@@ -425,7 +425,7 @@ Relations: users 1→N projects 1→N tickets 1→N ticket_messages
 
 **Soft Delete**: projects.is_archived = 0|1. DELETE = UPDATE is_archived=1. Toutes les requetes filtrent `WHERE is_archived = 0`.
 
-**Token Rotation**: Chaque refresh invalide l'ancien token. Refresh tokens stockes haches SHA-256. Jamais en clair.
+**Token Rotation**: Chaque refresh invalide l'ancien token (requete atomique `consumeRefreshToken`, tolerance 30 s pour les onglets simultanes, rejeu refuse ensuite). Refresh tokens stockes haches SHA-256. Jamais en clair.
 
 **Acces Projet**: Owner OU admin/super_admin. Sinon 403.
 
@@ -439,7 +439,7 @@ Codes: UNAUTHORIZED(401), FORBIDDEN(403), NOT_FOUND(404), EMAIL_ALREADY_EXISTS(4
 **Securite Auth**:
 - Access token: JWT HS256, 15min, en memoire client
 - Refresh token: 64 bytes opaque, 7 jours, localStorage + cookie HttpOnly
-- Cookie: raceup_session, HttpOnly, Secure(prod), SameSite=Lax, domain .raceup.com(prod)
+- Cookie: raceup_session, HttpOnly ; prod = Secure + SameSite=None (API workers.dev ≠ domaine du site : cookie tiers, bloqué par Safari/Firefox → repli localStorage), sans attribut domain sur workers.dev (domaine parent seulement sur un domaine custom type api.race-up.net) ; local = SameSite=Lax
 - Password: PBKDF2-SHA-256, 50K iterations, salt 16 bytes, verify timing-safe
 
 **Anti-abus (audit 2026-12)**: inscription = domaines jetables refusés + honeypot `website` + 5/24 h/IP + Turnstile optionnel ; support = honeypot (faux succès) + 3 demandes/24 h/adresse + accusé de réception SANS reprise du message ; coupe-circuits horaires sur les emails internes (`isFlooded` dans notify.ts) ; max 5 acomptes en attente/24 h/client, sessions Checkout 1 h. OAuth Google : audience vérifiée (sinon prise de contrôle de compte), staff refusé en OAuth. CORS : `race-up.net` + www UNIQUEMENT (+ localhost si API locale). **Toute nouvelle route publique : rateLimit + bornes Zod + validationHook.**

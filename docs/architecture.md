@@ -311,7 +311,7 @@ email_deliveries (id PK, resend_id UNIQUE, template, recipient, user_id, subject
 | POST | /login | Connexion (+ security log) | Non |
 | POST | /google | OAuth Google — jeton verifie via tokeninfo (audience = `GOOGLE_CLIENT_ID`, non expire, `email_verified`), refuse si `GOOGLE_CLIENT_ID` vide ; comptes staff refuses (`403 PASSWORD_LOGIN_REQUIRED`) | Non |
 | POST | /apple | OAuth Apple (audience = `APPLE_CLIENT_ID`, refuse si vide ; email verifie ; staff refuse) | Non |
-| POST | /refresh | Rafraichir tokens — rotation ATOMIQUE (`DELETE ... RETURNING`), 120/min/IP | Non |
+| POST | /refresh | Rafraichir tokens — rotation ATOMIQUE (`UPDATE ... RETURNING`, jeton consomme tolere 30 s pour les onglets simultanes), 120/min/IP | Non |
 | POST | /refresh-session | Refresh via cookie HttpOnly (meme rotation atomique, format du jeton verifie) | Non |
 | GET | /me | Profil utilisateur | Oui |
 | PATCH | /me | Update profil | Oui |
@@ -814,7 +814,7 @@ Cela permet aux admins de consulter et gerer tous les projets depuis le dashboar
 | Hachage MDP | PBKDF2-SHA-256, 50K iterations, salt 16 bytes |
 | Timing-safe | Comparaison XOR bit-a-bit (anti timing attack) |
 | Anti-enumeration | Message identique pour email/MDP incorrect |
-| Refresh rotation | Chaque usage invalide l'ancien token — **atomique** (`DELETE ... RETURNING user_id`) : deux requetes concurrentes avec le meme jeton ne peuvent pas obtenir deux sessions |
+| Refresh rotation | Chaque usage invalide l'ancien token — **atomique** (`UPDATE ... RETURNING user_id`) avec une tolerance de 30 s (`REFRESH_REUSE_GRACE_MS`, pratique Okta/Auth0) : deux onglets qui restaurent la session au meme instant ne se deconnectent pas l'un l'autre ; passe ce delai, tout rejeu est refuse |
 | Tokens hashes | Refresh tokens stockes en SHA-256, pas en clair |
 | SQL injection | Requetes parametrees exclusivement (`prepare().bind()`) |
 | Validation | Toutes les entrees validees par Zod 4 avant traitement, tous les champs texte bornes ; erreurs au format standard via `validators/hook.ts` (jamais l'objet ZodError brut) |

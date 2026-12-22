@@ -515,7 +515,7 @@ auth.post('/refresh', rateLimit('API_RATE_LIMITER', 'refresh'), zValidator('json
   const { refresh_token } = c.req.valid('json');
 
   const tokenHash = await hashRefreshToken(refresh_token);
-  // Rotation atomique : l'ancien jeton est consomme en une seule requete (anti-rejeu)
+  // Rotation atomique : l'ancien jeton est consomme en une seule requete (rejeu refuse passe 30 s)
   const userId = await consumeRefreshToken(c.env.DB, tokenHash);
 
   if (!userId) {

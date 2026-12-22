@@ -199,15 +199,31 @@ export async function getRefreshToken(
 }
 
 /**
- * Rotation atomique d'un refresh token : suppression ET lecture en une seule requete.
- * Deux requetes concurrentes avec le meme jeton (rejeu d'un jeton vole, double onglet)
- * ne peuvent plus obtenir chacune une nouvelle session : une seule gagne.
- * Retourne l'id de l'utilisateur, ou null si le jeton est inconnu ou expire.
+ * Rotation atomique d'un refresh token : verification ET consommation en une seule requete.
+ * Le jeton consomme reste accepte REFRESH_REUSE_GRACE_MS (requetes simultanees de plusieurs
+ * onglets), puis tout rejeu est refuse.
+ * Retourne l'id de l'utilisateur, ou null si le jeton est inconnu, expire ou deja consomme.
  */
+// Fenetre de tolerance apres rotation (pratique Okta/Auth0) : deux onglets qui restaurent la
+// session au meme instant envoient le MEME jeton ; sans tolerance, le second echouerait et
+// effacerait le cookie deja renouvele par le premier (deconnexion). Passe ce delai, le jeton
+// consomme est refuse (anti-rejeu) puis purge par le cron de retention.
+export const REFRESH_REUSE_GRACE_MS = 30_000;
+
 export async function consumeRefreshToken(db: D1Database, tokenHash: string): Promise<string | null> {
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const graceIso = new Date(now + REFRESH_REUSE_GRACE_MS).toISOString();
+  // Une seule requete atomique : le jeton valide voit son expiration ramenee a "maintenant + 30 s"
+  // (jamais prolongee : un jeton deja consomme garde sa premiere echeance).
   const row = await db
-    .prepare('DELETE FROM refresh_tokens WHERE token_hash = ? AND expires_at > ? RETURNING user_id')
-    .bind(tokenHash, new Date().toISOString())
+    .prepare(
+      `UPDATE refresh_tokens
+          SET expires_at = CASE WHEN expires_at > ? THEN ? ELSE expires_at END
+        WHERE token_hash = ? AND expires_at > ?
+        RETURNING user_id`
+    )
+    .bind(graceIso, graceIso, tokenHash, nowIso)
     .first<{ user_id: string }>();
   return row?.user_id ?? null;
 }
