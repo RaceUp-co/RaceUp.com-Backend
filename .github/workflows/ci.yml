@@ -1,0 +1,43 @@
+# Integration continue de l'API : types, vulnerabilites des dependances et tests de bout en bout.
+# Aucun secret ni compte Cloudflare : les tests tournent sur une base D1 locale (scripts/test-api.mjs).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Types
+        run: npx tsc --noEmit
+
+      - name: Audit des dependances de production
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Tests d'API (wrangler dev local + node --test)
+        run: npm test
+        env:
+          WRANGLER_SEND_METRICS: "false"
