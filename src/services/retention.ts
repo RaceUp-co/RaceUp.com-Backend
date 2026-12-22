@@ -6,7 +6,8 @@ import type { Bindings } from '../types';
 // longtemps que necessaire (RGPD : minimisation / limitation de la conservation).
 //
 // Ne sont JAMAIS purges : orders (registre comptable), cookie_consents (preuve RGPD),
-// les comptes et projets (donnees metier).
+// les projets et les comptes (donnees metier) — sauf un compte VIDE dont l'adresse n'a
+// jamais ete confirmee en 30 jours (cf. purgeUnverifiedAccounts).
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -31,6 +32,43 @@ const RULES: RetentionRule[] = [
   { table: 'refresh_tokens', column: 'expires_at', retentionMs: 0 },
   { table: 'email_tokens', column: 'expires_at', retentionMs: 7 * DAY_MS },
 ];
+
+// ---------- Comptes jamais confirmes ----------
+// Adresse jamais confirmee en 30 jours = inscription abandonnee, faute de frappe ou compte
+// cree par un robot. Le compte n'est supprime (minimisation RGPD) que s'il est VIDE : aucun
+// projet, paiement, avis, ticket, message ni fichier, et aucune session encore valide (un
+// client qui se connecte n'est jamais supprime). Les jetons partent par ON DELETE CASCADE.
+// Jamais concernes : le staff, et les comptes Google/Apple (adresse verifiee par le
+// fournisseur). Mentionne dans les mentions legales du site (section Donnees personnelles).
+export const UNVERIFIED_ACCOUNT_TTL_DAYS = 30;
+const MAX_ACCOUNTS_PER_RUN = 500;
+
+export async function purgeUnverifiedAccounts(db: D1Database, now = Date.now()): Promise<number> {
+  const cutoff = new Date(now - UNVERIFIED_ACCOUNT_TTL_DAYS * DAY_MS).toISOString();
+  const nowIso = new Date(now).toISOString();
+  const result = await db
+    .prepare(
+      `DELETE FROM users WHERE id IN (
+         SELECT u.id FROM users u
+          WHERE u.email_verified_at IS NULL
+            AND u.auth_provider = 'email'
+            AND u.role = 'user'
+            -- julianday : created_at existe en ISO (code) ET en datetime('now') (defaut SQL)
+            AND julianday(u.created_at) < julianday(?)
+            AND NOT EXISTS (SELECT 1 FROM refresh_tokens t WHERE t.user_id = u.id AND t.expires_at > ?)
+            AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.user_id = u.id)
+            AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)
+            AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.user_id = u.id)
+            AND NOT EXISTS (SELECT 1 FROM tickets k WHERE k.created_by = u.id)
+            AND NOT EXISTS (SELECT 1 FROM ticket_messages m WHERE m.author_id = u.id)
+            AND NOT EXISTS (SELECT 1 FROM project_files f WHERE f.uploaded_by = u.id)
+          LIMIT ${MAX_ACCOUNTS_PER_RUN}
+       )`
+    )
+    .bind(cutoff, nowIso)
+    .run();
+  return result.meta?.changes ?? 0;
+}
 
 async function purgeTable(db: D1Database, rule: RetentionRule, now: number): Promise<number> {
   const cutoff = new Date(now - rule.retentionMs).toISOString();
@@ -62,6 +100,12 @@ export async function runRetention(env: Bindings, now = Date.now()): Promise<Rec
       console.error(`Retention ${rule.table} failed`, err);
       report[rule.table] = -1;
     }
+  }
+  try {
+    report.unverified_accounts = await purgeUnverifiedAccounts(env.DB, now);
+  } catch (err) {
+    console.error('Retention unverified_accounts failed', err);
+    report.unverified_accounts = -1;
   }
   console.log('Retention report', JSON.stringify(report));
   return report;
