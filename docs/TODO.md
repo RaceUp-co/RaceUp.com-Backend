@@ -2,10 +2,13 @@
 
 ## En cours
 
-- [ ] **Deployer l'API** (`npm run deploy`, wrangler connecte) : module emails + audit de securite de
-      decembre 2026. Migrations 010 a 012 deja appliquees en production ; secrets `RESEND_API_KEY`,
-      `RESEND_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET` et `TURNSTILE_SECRET_KEY` deja poses sur le Worker.
-      Ensuite seulement, pousser le front : son push sur `main` le deploie, et il appelle `api.race-up.net`.
+- [ ] **Passer Turnstile en mode bloquant** : l'API tourne en production en mode `monitor` depuis le
+      2026-12-22 (echecs journalises `bot_blocked`, rien n'est bloque). Deja verifie : secret reconnu par
+      siteverify, defis emis sur race-up.net, robots refuses. Des qu'une resolution humaine validee par
+      l'API apparait dans les statistiques du widget (`challenge_non_interactive_siteverify_solved`,
+      GraphQL `turnstileAdaptiveGroups`), lancer `npm run deploy` (wrangler.toml = `enforce`) puis
+      verifier `403 BOT_CHECK_FAILED` sans jeton. Test sans effet de bord : inscription avec une adresse
+      `@example.com` (Turnstile est controle AVANT le refus des domaines reserves).
 - [ ] Relier le build automatique Cloudflare (Workers Builds) du Worker a ce depot : il pointe vers un
       ancien depot et ne se declenche donc jamais (decision de Lucas).
 
@@ -18,7 +21,7 @@
 - [ ] Activer le paiement en ligne : poser `STRIPE_SECRET_KEY` (`npx wrangler secret put STRIPE_SECRET_KEY`). Le webhook Stripe de test et `STRIPE_WEBHOOK_SECRET` sont deja en place ; pour la production, `npm run stripe:setup` avec la cle live refait les deux
 - [x] Domaine personnalise de l'API : `api.race-up.net` (2026-12). Reste : basculer les webhooks Stripe (test) et Resend vers `https://api.race-up.net`, puis `workers_dev = false`
 - [x] Tests automatises : `npm test` (node:test + wrangler dev sur base isolee) + CI GitHub Actions (2026-12)
-- [x] Turnstile en mode enforce, veille de securite horaire, purge des comptes vides non confirmes (2026-12)
+- [x] Turnstile (inscription, support, devis), veille de securite horaire, purge des comptes vides non confirmes (2026-12) — mode bloquant : voir « En cours »
 - [ ] Rendre le depot GitHub prive (Settings → Danger Zone → Change visibility) : le code de l'API est public
 
 ## Priorite moyenne
@@ -46,6 +49,11 @@
 
 ## Fait
 
+- [x] API deployee le 2026-12-22 (version `ee586293`) : emails + audit de securite de decembre 2026,
+      domaine `api.race-up.net`, cron horaire, limiteur API ; puis front pousse (`138f611`, build
+      Workers Builds reussi, test de fumee 30/30). ⚠️ Plus de retour arriere vers la version du
+      8 novembre (`5c2994bb`) tant que `api.race-up.net` est attache au Worker : l'ancien code y poserait
+      le cookie de session avec `Domain=.race-up.net` (envoye a tous les sous-domaines). Corriger en avant.
 - [x] Avis clients : table + routes publiques/client/admin (migration 011). Le front appelait
       `/api/reviews/*` depuis des mois alors qu'aucune route n'existait : le carrousel de
       temoignages, l'onglet Avis de l'espace client et l'onglet admin tombaient tous en 404.
