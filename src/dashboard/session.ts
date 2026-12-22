@@ -1,22 +1,29 @@
 import type { Context, Next } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { AppType, DashboardSession } from '../types';
-import { getUserByEmail } from '../services/user';
+import { getUserByEmail, getUserById } from '../services/user';
 import { verifyPassword } from '../services/password';
 import { isLoginLocked, logSecurityEvent, loginFailureDetails } from '../services/security';
 
 const COOKIE_NAME = 'dashboard_session';
 const SESSION_DURATION = 7200; // 2 hours in seconds
 
+// Separation des cles : le cookie du dashboard n'est PAS signe directement avec
+// JWT_SECRET (qui signe aussi les access tokens de l'API) mais avec une cle derivee
+// HMAC(JWT_SECRET, label). Une signature valable dans un contexte ne l'est jamais dans l'autre.
+const SESSION_KEY_LABEL = 'raceup-dashboard-session-v1';
+
 async function getHmacKey(secret: string): Promise<CryptoKey> {
   const encoder = new TextEncoder();
-  return crypto.subtle.importKey(
+  const master = await crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
-    ['sign', 'verify']
+    ['sign']
   );
+  const derived = await crypto.subtle.sign('HMAC', master, encoder.encode(SESSION_KEY_LABEL));
+  return crypto.subtle.importKey('raw', derived, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
 function base64UrlEncode(data: ArrayBuffer | Uint8Array): string {
@@ -109,7 +116,15 @@ export async function dashboardAuthMiddleware(
     return c.redirect('/dashboard/login');
   }
 
-  c.set('dashboardSession', session);
+  // Role relu en base a chaque requete : un admin retrograde ou supprime perd l'acces
+  // immediatement, sans attendre l'expiration du cookie (2 h).
+  const user = await getUserById(c.env.DB, session.userId);
+  if (!user || (user.role !== 'admin' && user.role !== 'super_admin')) {
+    clearSessionCookie(c);
+    return c.redirect('/dashboard/login');
+  }
+
+  c.set('dashboardSession', { ...session, role: user.role, email: user.email });
   await next();
 }
 

@@ -336,7 +336,12 @@ projectsRoutes.post('/projects/:id/edit', async (c) => {
   const progress = Math.min(100, Math.max(0, parseInt(String(body['progress'] ?? '0'), 10)));
   const startDate = String(body['start_date'] ?? '').trim() || null;
   const endDate = String(body['end_date'] ?? '').trim() || null;
-  const deliverablesUrl = String(body['deliverables_url'] ?? '').trim() || null;
+  // http(s) uniquement, borne (meme regle que PATCH /api/admin/projects/:id)
+  const rawDeliverables = String(body['deliverables_url'] ?? '').trim();
+  const deliverablesUrl =
+    rawDeliverables && rawDeliverables.length <= 500 && /^https?:\/\/\S+$/i.test(rawDeliverables)
+      ? rawDeliverables
+      : null;
 
   if (!name || !serviceType || !['in_progress', 'completed', 'paused'].includes(status)) {
     return c.redirect(`/dashboard/projects/${projectId}`);

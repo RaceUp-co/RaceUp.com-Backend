@@ -4,6 +4,7 @@ import { Layout } from '../layout';
 import { html } from 'hono/html';
 import { DataTable, Pagination } from '../components/table';
 import { logSecurityEvent } from '../../services/security';
+import { deleteUserProjectFiles } from '../../services/file';
 
 const usersRoutes = new Hono<AppType>();
 
@@ -413,18 +414,8 @@ usersRoutes.post('/users/:id/delete', async (c) => {
     return c.redirect(`/dashboard/users/${userId}/delete`);
   }
 
-  // Delete R2 files first
-  const files = await db.prepare(
-    'SELECT r2_key FROM project_files WHERE project_id IN (SELECT id FROM projects WHERE user_id = ?)'
-  ).bind(userId).all();
-
-  for (const file of (files?.results ?? [])) {
-    try {
-      await c.env.R2.delete(String(file.r2_key));
-    } catch (_) {
-      // R2 delete best-effort
-    }
-  }
+  // Delete R2 files first (avant la cascade SQL qui efface les cles)
+  await deleteUserProjectFiles(db, c.env.R2, userId);
 
   logSecurityEvent(db, {
     event_type: 'admin_user_deleted',

@@ -63,6 +63,10 @@ authRoutes.post(
     if (!email || !password) {
       return c.redirect('/dashboard/login?error=missing');
     }
+    // Bornes : un mot de passe geant couterait un PBKDF2 complet pour rien
+    if (email.length > 254 || password.length > 128) {
+      return c.redirect('/dashboard/login?error=invalid');
+    }
 
     const result = await authenticateDashboardUser(c, email, password);
     if (!result.success) {
