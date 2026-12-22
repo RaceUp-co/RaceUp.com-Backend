@@ -4,6 +4,7 @@ import { CATALOG, describeConfiguration, isServiceId, priceConfiguration } from 
 import { formatEuros, formatFileSize } from '../utils/money';
 import type { EmailLang } from '../emails/layout';
 import type { OrderView } from '../emails/orders';
+import type { WatchReport } from './security-watch';
 import * as authEmails from '../emails/auth';
 import * as orderEmails from '../emails/orders';
 import * as supportEmails from '../emails/support';
@@ -298,6 +299,37 @@ export async function notifyLoginLocked(
     userId: user.id,
     // Une seule alerte par compte et par tranche de 15 min, meme sous attaque continue.
     idempotencyKey: `login_locked:${user.id}:${Math.floor(Date.now() / (minutes * 60 * 1000))}`,
+  });
+}
+
+// Alerte de la veille de securite : au plus une toutes les 6 heures (une attaque qui dure
+// ne doit pas inonder la boite de RaceUp ; le dashboard montre la suite).
+const SECURITY_ALERT_COOLDOWN_MS = 6 * HOUR_MS;
+
+export async function notifySecurityAlert(env: Bindings, report: WatchReport): Promise<void> {
+  if (!report.triggered.length) return;
+  if ((await countRecentDeliveries(env, { template: 'admin_security_alert' }, SECURITY_ALERT_COOLDOWN_MS)) > 0) {
+    console.warn('Alerte securite deja envoyee il y a moins de 6 h : nouvel envoi ignore');
+    return;
+  }
+  const config = getEmailConfig(env);
+  const fmt = (iso: string) => new Date(iso).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' });
+  const email = authEmails.adminSecurityAlert({
+    siteUrl: siteUrl(env),
+    dashboardUrl: dashboardUrl(env, '/logs'),
+    windowLabel: `${fmt(report.windowStart)} → ${fmt(report.windowEnd)} (heure de Paris)`,
+    signals: report.signals,
+    triggered: report.triggered,
+    topIps: report.topIps,
+  });
+  await sendEmail(env, {
+    to: config.admin,
+    subject: email.subject,
+    html: email.html,
+    text: email.text,
+    template: 'admin_security_alert',
+    replyTo: null,
+    idempotencyKey: `admin_security_alert:${report.windowEnd.slice(0, 13)}`,
   });
 }
 

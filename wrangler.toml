@@ -47,10 +47,12 @@ name = "API_RATE_LIMITER"
 namespace_id = "1003"
 simple = { limit = 120, period = 60 }
 
-# Taches planifiees (src/services/retention.ts) : purge quotidienne des journaux et des
-# jetons expires — garde D1 petite et rapide (scalabilite + minimisation RGPD).
+# Taches planifiees (handler scheduled de src/index.ts), un seul cron horaire :
+# - chaque heure : veille de securite (src/services/security-watch.ts, alerte email) ;
+# - a 03 h UTC : purge des journaux, jetons et comptes vides non confirmes
+#   (src/services/retention.ts) — garde D1 petite et rapide (scalabilite + RGPD).
 [triggers]
-crons = ["17 3 * * *"]
+crons = ["17 * * * *"]
 
 [vars]
 ENVIRONMENT = "production"

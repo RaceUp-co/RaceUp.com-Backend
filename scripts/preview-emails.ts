@@ -132,6 +132,23 @@ const previews: { name: string; email: Email }[] = [
     }),
   },
   {
+    name: 'admin_security_alert  [interne]',
+    email: authEmails.adminSecurityAlert({
+      siteUrl: SITE, dashboardUrl: `${DASH}/logs`,
+      windowLabel: '22/12/2026 20:17:00 → 22/12/2026 21:17:00 (heure de Paris)',
+      signals: [
+        { label: 'Échecs de connexion', count: 214, threshold: 30 },
+        { label: 'Robots bloqués (champ piège, Turnstile)', count: 3, threshold: 20 },
+        { label: 'Inscriptions', count: 0, threshold: 15 },
+        { label: 'Erreurs serveur (5xx)', count: 0, threshold: 10 },
+        { label: 'Requêtes limitées (429)', count: 120, threshold: 100 },
+        { label: 'Accès refusés (401/403)', count: 9, threshold: 300 },
+      ],
+      triggered: [{ label: 'Échecs de connexion' }, { label: 'Requêtes limitées (429)' }],
+      topIps: [{ ip: '203.0.113.7', count: 198 }, { ip: '198.51.100.23', count: 31 }],
+    }),
+  },
+  {
     name: 'admin_new_user  [interne]',
     email: authEmails.adminNewUser({
       siteUrl: SITE, dashboardUrl: `${DASH}/users/42`, email: CLIENT.email, name: CLIENT.fullName,

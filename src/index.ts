@@ -5,6 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import type { AppType, Bindings } from './types';
 import { runRetention } from './services/retention';
+import { runSecurityWatch } from './services/security-watch';
 import authRoutes from './routes/auth';
 import adminRoutes from './routes/admin';
 import projectRoutes from './routes/projects';
@@ -177,10 +178,19 @@ app.notFound((c) =>
   )
 );
 
+// Un SEUL cron horaire (wrangler.toml [triggers]) porte les deux taches planifiees :
+// - chaque heure : veille de securite (alerte email si un seuil est depasse) ;
+// - une fois par jour, a 03 h UTC : purge des journaux, jetons et comptes vides non confirmes.
+// (Pas d'export : workerd traite chaque export nomme du module d'entree comme un handler.)
+const RETENTION_HOUR_UTC = 3;
+
 export default {
   fetch: app.fetch,
-  // Cron quotidien (wrangler.toml [triggers]) : purge des journaux et jetons expires
-  async scheduled(_controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
-    ctx.waitUntil(runRetention(env));
+  async scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    const at = controller.scheduledTime || Date.now();
+    ctx.waitUntil(runSecurityWatch(env, at));
+    if (new Date(at).getUTCHours() === RETENTION_HOUR_UTC) {
+      ctx.waitUntil(runRetention(env, at));
+    }
   },
 };

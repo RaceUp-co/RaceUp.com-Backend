@@ -372,6 +372,60 @@ export function loginLocked(p: {
 
 // ---------- 9. Notification interne : nouvelle inscription ----------
 
+// Alerte de la veille de securite (cron horaire, services/security-watch.ts)
+export function adminSecurityAlert(p: {
+  siteUrl: string;
+  dashboardUrl: string;
+  windowLabel: string;
+  signals: { label: string; count: number; threshold: number }[];
+  triggered: { label: string }[];
+  topIps: { ip: string; count: number }[];
+}): Email {
+  const rows: Row[] = p.signals.map((s) => ({
+    label: s.label,
+    value: `${s.count} (seuil ${s.threshold})`,
+    strong: s.count >= s.threshold,
+  }));
+  const ipRows: Row[] = p.topIps.map((x) => ({ label: x.ip, value: `${x.count} refus` }));
+  const names = p.triggered.map((s) => s.label).join(', ');
+
+  return {
+    subject: `Alerte sécurité — ${names}`,
+    html: renderEmail({
+      lang: 'fr',
+      title: 'Activité inhabituelle détectée',
+      preheader: `Seuil dépassé sur la dernière heure : ${names}.`,
+      siteUrl: p.siteUrl,
+      body: [
+        callout(
+          'Un ou plusieurs indicateurs ont dépassé leur seuil sur la dernière heure. Les protections automatiques restent actives (limitation de débit, verrou anti force brute, Turnstile) : vérifiez qu’il ne s’agit ni d’une panne ni d’une attaque ciblée.',
+          'warning'
+        ),
+        paragraph(`Période : ${esc(p.windowLabel)}`),
+        table(rows),
+        ipRows.length ? paragraph('Adresses IP les plus actives parmi les requêtes refusées :') : '',
+        ipRows.length ? table(ipRows) : '',
+        paragraph(
+          'Une IP abusive se bloque dans Cloudflare : race-up.net → Sécurité → WAF → Règles personnalisées. Prochaine alerte au plus tôt dans 6 heures.'
+        ),
+        button('Ouvrir les journaux', p.dashboardUrl),
+      ].join('\n'),
+    }),
+    text: textBlock([
+      'Activité inhabituelle détectée',
+      '',
+      `Période : ${p.windowLabel}`,
+      '',
+      textRows(rows),
+      ipRows.length ? '' : null,
+      ipRows.length ? 'Adresses IP les plus actives :' : null,
+      ipRows.length ? textRows(ipRows) : null,
+      '',
+      `Journaux : ${p.dashboardUrl}`,
+    ]),
+  };
+}
+
 export function adminNewUser(p: {
   siteUrl: string;
   dashboardUrl: string;
