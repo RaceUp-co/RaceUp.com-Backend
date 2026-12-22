@@ -11,6 +11,7 @@ import {
   createOrder,
   deleteOrder,
   findReusableDepositOrder,
+  countRecentPendingDeposits,
   fulfillOrder,
   getOrderById,
   markOrderExpired,
@@ -69,7 +70,7 @@ function asLang(value: string | null | undefined): Lang {
 
 export type CheckoutResult =
   | { ok: true; url: string; orderId: string }
-  | { ok: false; status: 400 | 409 | 502; code: string; message: string };
+  | { ok: false; status: 400 | 409 | 429 | 502; code: string; message: string };
 
 const PROVIDER_ERROR: CheckoutResult = {
   ok: false,
@@ -80,6 +81,12 @@ const PROVIDER_ERROR: CheckoutResult = {
 
 // Parametres communs a toutes les sessions : client Stripe rattache, adresse de facturation
 // et n° de TVA (B2B), facture Stripe conforme (mention art. 293 B + SIRET).
+const CHECKOUT_SESSION_TTL_SECONDS = 60 * 60;
+
+// Anti-abus : un client ne peut pas ouvrir des dizaines de paiements en attente (chaque
+// session cree un objet Stripe + une commande en base). Au-dela : 429.
+const MAX_PENDING_DEPOSITS_PER_DAY = 5;
+
 function baseSessionParams(
   env: Bindings,
   customerId: string,
@@ -90,6 +97,9 @@ function baseSessionParams(
   const invoices = env.STRIPE_INVOICE_CREATION === 'true';
   return {
     mode: 'payment',
+    // Session courte (minimum Stripe : 30 min) : une session abandonnee expire vite, la
+    // commande passe en 'expired' via le webhook et ne compte plus dans le plafond.
+    expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_SESSION_TTL_SECONDS,
     customer: customerId,
     customer_update: { name: 'auto', address: 'auto' },
     billing_address_collection: 'required',
@@ -164,6 +174,17 @@ export async function createDepositCheckout(
       if (existing?.status === 'open' && existing.url) {
         return { ok: true, url: existing.url, orderId: reusable.id };
       }
+    }
+
+    const pendingCount = await countRecentPendingDeposits(env.DB, user.id, 24 * 60 * 60 * 1000);
+    if (pendingCount >= MAX_PENDING_DEPOSITS_PER_DAY) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'TOO_MANY_PENDING_ORDERS',
+        message:
+          'Vous avez déjà plusieurs paiements en attente. Finalisez-en un ou réessayez plus tard (ou contactez-nous pour un devis).',
+      };
     }
 
     const customerId = await getOrCreateStripeCustomer(env, stripe, user, lang);

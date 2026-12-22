@@ -106,6 +106,22 @@ export async function findReusableDepositOrder(
   );
 }
 
+// Acomptes encore en attente de paiement ouverts recemment par un utilisateur (plafond anti-abus)
+export async function countRecentPendingDeposits(
+  db: D1Database,
+  userId: string,
+  windowMs: number
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM orders
+       WHERE user_id = ? AND kind = 'deposit' AND status = 'pending' AND created_at >= ?`
+    )
+    .bind(userId, new Date(Date.now() - windowMs).toISOString())
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 export async function attachCheckoutSession(db: D1Database, orderId: string, sessionId: string): Promise<void> {
   await db
     .prepare(

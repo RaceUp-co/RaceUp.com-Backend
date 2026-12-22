@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { validationHook } from '../validators/hook';
 import type Stripe from 'stripe';
 import type { AppType } from '../types';
 import { authMiddleware } from '../middleware/auth';
@@ -15,7 +16,7 @@ import {
   syncCheckoutSession,
 } from '../services/payment';
 import { getOrderById, isOrderPayable, listOrdersByUser, toPublicOrder } from '../services/order';
-import { depositCheckoutSchema, ordersQuerySchema, validationHook } from '../validators/payments';
+import { depositCheckoutSchema, ordersQuerySchema } from '../validators/payments';
 import { resolveSiteOrigin } from '../utils/origins';
 
 const payments = new Hono<AppType>();
@@ -119,7 +120,7 @@ payments.post(
       stripe,
       user,
       c.req.valid('json'),
-      resolveSiteOrigin(c.req.header('Origin'), c.env.SITE_URL)
+      resolveSiteOrigin(c.req.header('Origin'), c.env.SITE_URL, c.req.url)
     );
     if (!result.ok) {
       return c.json({ success: false, error: { code: result.code, message: result.message } }, result.status);
@@ -130,7 +131,8 @@ payments.post(
 
 // GET /api/payments/checkout/:sessionId — etat d'un paiement pour la page de confirmation (JWT).
 // Synchronise avec Stripe : le client voit son projet meme si le webhook n'est pas encore arrive.
-payments.get('/checkout/:sessionId', authMiddleware, async (c) => {
+// Limite : chaque appel interroge l'API Stripe (quota du compte), on coupe les boucles.
+payments.get('/checkout/:sessionId', authMiddleware, rateLimit('API_RATE_LIMITER', 'checkout-status'), async (c) => {
   const stripe = getStripe(c.env);
   if (!stripe) return paymentsUnavailable(c);
 
@@ -141,7 +143,7 @@ payments.get('/checkout/:sessionId', authMiddleware, async (c) => {
     c.json({ success: false, error: { code: 'NOT_FOUND', message: 'Paiement introuvable.' } }, 404);
 
   const sessionId = c.req.param('sessionId') ?? '';
-  if (!/^cs_(test|live)_[A-Za-z0-9]+$/.test(sessionId)) return notFound();
+  if (!/^cs_(test|live)_[A-Za-z0-9]{10,250}$/.test(sessionId)) return notFound();
 
   const session = await stripe.checkout.sessions.retrieve(sessionId).catch(() => null);
   const orderId = session?.metadata?.order_id || session?.client_reference_id;
@@ -188,7 +190,7 @@ payments.post('/orders/:id/checkout', authMiddleware, rateLimit('AUTH_RATE_LIMIT
     stripe,
     user,
     order,
-    resolveSiteOrigin(c.req.header('Origin'), c.env.SITE_URL)
+    resolveSiteOrigin(c.req.header('Origin'), c.env.SITE_URL, c.req.url)
   );
   if (!result.ok) {
     return c.json({ success: false, error: { code: result.code, message: result.message } }, result.status);
