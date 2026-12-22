@@ -1,6 +1,6 @@
 # RaceUp.com-Backend — API
 
-API REST de **[raceup.com](https://raceup.com)**, déployée sur Cloudflare Workers.
+API REST de **[race-up.net](https://race-up.net)**, déployée sur Cloudflare Workers à l'adresse **https://api.race-up.net**.
 Gère l'authentification, les projets clients, les tickets, les fichiers, la conformité RGPD et le monitoring.
 
 Pour la carte technique complète (routes, schéma BDD, patterns), voir [claude.md](claude.md) et [docs/architecture.md](docs/architecture.md).
@@ -26,7 +26,7 @@ Admin local :
 ```
 
 - **Local** : http://localhost:8787/dashboard/login (API démarrée)
-- **Production** : https://raceup-backend-api.jacqueslucas-m2101.workers.dev/dashboard/login
+- **Production** : https://api.race-up.net/dashboard/login
 
 > ⚠️ Selon la configuration Wrangler, `wrangler dev` peut accéder à la **D1 et au bucket R2 de production**. Vérifie l'environnement avant toute opération destructive.
 
@@ -55,6 +55,9 @@ npm run db:setup:local
 
 # 3. Lancer le serveur (http://localhost:8787)
 npm run dev
+
+# 4. Tests de bout en bout (base locale isolée, sans compte Cloudflare ni email envoyé)
+npm test
 ```
 
 ## Endpoints (vue d'ensemble)
@@ -117,9 +120,10 @@ npm run deploy
 | Script | Description |
 |--------|-------------|
 | `npm run dev` | Serveur de dev local (`wrangler dev`, port 8787) |
+| `npm test` | Tests d'API de bout en bout sur une base locale isolée (voir `docs/architecture.md` § Tests) |
 | `npm run deploy` | Déploiement production (`wrangler deploy`) |
 | `npm run db:init:local` / `db:init:remote` | Crée le schéma (local / production) |
-| `npm run db:migrate:local` | Applique les migrations (002 → 007) en local |
+| `npm run db:migrate:local` | Applique les migrations (002 → 012) en local |
 | `npm run db:seed:local` | Crée l'admin de test local |
 | `npm run db:setup:local` | Init + migrations + seed en une commande |
 
@@ -137,6 +141,9 @@ src/
 ├── validators/       Schémas Zod (auth, admin, support, consent)
 └── utils/            hash.ts (SHA-256 + sel pour les IP, RGPD)
 
+tests/                Tests d'API de bout en bout (npm test, node:test)
+scripts/              test-api.mjs (lanceur des tests), stripe-setup.mjs, preview-emails.ts
+
 db/
 ├── schema.sql        Tables initiales
 └── migrations/       Évolutions du schéma (appliquées via wrangler d1 execute)
@@ -151,6 +158,9 @@ docs/
 - **Tokens** : access JWT HS256 (15 min) + refresh opaque 64 octets (7 j, rotation à chaque refresh, stocké haché)
 - **RGPD** : IP jamais stockée en clair (hachée SHA-256 + `CONSENT_SALT`), consentement à preuve immuable
 - **Admin** : tous les endpoints sensibles vérifient le rôle côté serveur + journalisation des événements de sécurité
+- **Anti-robots** : Cloudflare Turnstile (inscription, support, devis), champ piège, quotas, domaines jetables refusés
+- **Veille** : alerte email horaire en cas de pic (échecs de connexion, robots, erreurs 5xx…) ; comptes vides jamais confirmés supprimés après 30 jours
+- **Qualité** : `npm test` + intégration continue GitHub Actions à chaque push
 
 ## Documentation
 

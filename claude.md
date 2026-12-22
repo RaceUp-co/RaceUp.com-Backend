@@ -1,7 +1,7 @@
 # RaceUp.com-Backend — Knowledge Pack API
 
 > Hono + TypeScript | Cloudflare Workers + D1 (SQLite) + R2 (fichiers)
-> URL: raceup-backend-api.jacqueslucas-m2101.workers.dev
+> URL: https://api.race-up.net (domaine personnalisé du Worker, même site que race-up.net) — l'ancienne URL raceup-backend-api.jacqueslucas-m2101.workers.dev reste active pendant la transition
 
 ## ⚡ Protocole d'efficacité tokens (lire en premier)
 
@@ -100,8 +100,9 @@ src/
 │   ├── file.ts           CRUD fichiers metadata D1 + helpers R2
 │   ├── analytics.ts      Stats admin (inscriptions, pages vues, dashboard overview)
 │   ├── security.ts       Security event logging → D1 security_events (fire-and-forget)
-│   ├── abuse.ts          Anti-abus : domaines jetables, honeypot, quota par IP, Turnstile (checkHuman)
-│   ├── retention.ts      Purge planifiee (cron quotidien) des journaux + jetons expires
+│   ├── abuse.ts          Anti-abus : domaines jetables, honeypot, quota par IP, Turnstile (checkHuman : échecs journalisés bot_blocked, panne Cloudflare = requête acceptée)
+│   ├── retention.ts      Purge quotidienne (cron, 03 h UTC) : journaux, jetons expirés, comptes VIDES jamais confirmés en 30 j
+│   ├── security-watch.ts Veille de sécurité (cron horaire) : seuil dépassé → email d'alerte (1 toutes les 6 h max)
 │   ├── oauth.ts          Verification Google (tokeninfo : audience + email_verified, puis userinfo) + Apple (JWKS RS256)
 │   ├── cookies.ts        Cookie HttpOnly raceup_session (refresh token)
 │   ├── support.ts        CRUD support tickets (create, list, getById, close)
@@ -128,9 +129,12 @@ src/
 │   ├── money.ts          formatEuros / formatFileSize (partagé paiements + emails)
 │   └── background.ts     background(c, task) : envoi après la réponse HTTP (executionCtx.waitUntil)
 scripts/
+├── test-api.mjs          npm test : base D1 locale vierge + wrangler dev de test + node --test tests/*.test.mjs
 ├── stripe-setup.mjs      npm run stripe:setup : webhook Stripe + secrets wrangler (saisie masquée)
 └── preview-emails.ts     npm run emails:preview -- adresse@x.fr : envoie un aperçu de CHAQUE gabarit
                        (importe les vrais gabarits de src/emails/, données fictives, objets préfixés [APERCU])
+tests/                    Tests d'API de bout en bout (node:test) : HTTP/CORS, inscription, session, support, audience, cron
+.github/workflows/ci.yml  CI : tsc + npm audit + npm test à chaque push / pull request
 db/
 ├── schema.sql            Tables initiales
 └── migrations/           Evolutions schema (appliquees via wrangler d1 execute)
@@ -376,7 +380,8 @@ support_tickets (id PK, email, name, category, priority['urgent'|'normal'|'low']
   IDX: status, category, priority, created_at
 
 security_events (id AUTOINCREMENT, event_type['login_failed'|'login_success'|'account_deleted'|
-                 'role_changed'|'password_changed'|'email_changed'|'admin_user_deleted'],
+                 'role_changed'|'password_changed'|'email_changed'|'email_verified'|'admin_user_deleted'|
+                 'register'|'oauth_refused'|'bot_blocked'],
                  user_id?, target_user_id?, ip?, details?, created_at)
   IDX: created_at, event_type, user_id
 
@@ -439,10 +444,10 @@ Codes: UNAUTHORIZED(401), FORBIDDEN(403), NOT_FOUND(404), EMAIL_ALREADY_EXISTS(4
 **Securite Auth**:
 - Access token: JWT HS256, 15min, en memoire client
 - Refresh token: 64 bytes opaque, 7 jours, localStorage + cookie HttpOnly
-- Cookie: raceup_session, HttpOnly ; prod = Secure + SameSite=None (API workers.dev ≠ domaine du site : cookie tiers, bloqué par Safari/Firefox → repli localStorage), sans attribut domain sur workers.dev (domaine parent seulement sur un domaine custom type api.race-up.net) ; local = SameSite=Lax
+- Cookie: raceup_session, HttpOnly, **host-only** (jamais d'attribut Domain : pas partagé avec les autres sous-domaines). Prod = Secure + **SameSite=Lax sur api.race-up.net** (même site que race-up.net → cookie premier-partie, accepté par Safari/Firefox) ; SameSite=None sur l'ancienne URL workers.dev (cookie tiers, souvent bloqué → repli localStorage) ; local = SameSite=Lax (`sameSitePolicy`, services/cookies.ts)
 - Password: PBKDF2-SHA-256, 50K iterations, salt 16 bytes, verify timing-safe
 
-**Anti-abus (audit 2026-12)**: inscription = domaines jetables refusés + honeypot `website` + 5/24 h/IP + Turnstile optionnel ; support = honeypot (faux succès) + 3 demandes/24 h/adresse + accusé de réception SANS reprise du message ; coupe-circuits horaires sur les emails internes (`isFlooded` dans notify.ts) ; max 5 acomptes en attente/24 h/client, sessions Checkout 1 h. OAuth Google : audience vérifiée (sinon prise de contrôle de compte), staff refusé en OAuth. CORS : `race-up.net` + www UNIQUEMENT (+ localhost si API locale). **Toute nouvelle route publique : rateLimit + bornes Zod + validationHook.**
+**Anti-abus (audit 2026-12)**: inscription = domaines jetables refusés + honeypot `website` + 5/24 h/IP + Turnstile (enforce : jeton obligatoire, échecs journalisés `bot_blocked`, panne Cloudflare ou secret absent = requête acceptée) ; support = honeypot (faux succès) + 3 demandes/24 h/adresse + accusé de réception SANS reprise du message ; coupe-circuits horaires sur les emails internes (`isFlooded` dans notify.ts) ; max 5 acomptes en attente/24 h/client, sessions Checkout 1 h. OAuth Google : audience vérifiée (sinon prise de contrôle de compte), staff refusé en OAuth. CORS : `race-up.net` + www UNIQUEMENT (+ localhost si API locale). **Toute nouvelle route publique : rateLimit + bornes Zod + validationHook.** Veille horaire (`services/security-watch.ts`) : email d'alerte si, sur l'heure écoulée, échecs de connexion ≥ 30, robots bloqués ≥ 20, inscriptions ≥ 15, 5xx ≥ 10, 429 ≥ 100 ou 401/403 ≥ 300 (1 alerte / 6 h max). Comptes VIDES jamais confirmés supprimés après 30 j (`retention.ts`).
 
 **Anti brute-force**: limiteur par IP (Workers Rate Limiting, approximatif) + verrou déterministe par email : 10 échecs / 15 min → 429 (`isLoginLocked`, services/security.ts), partagé API + dashboard. Les échecs de login sont journalisés avec `await` (alimentent le verrou).
 
@@ -460,6 +465,8 @@ Codes: UNAUTHORIZED(401), FORBIDDEN(403), NOT_FOUND(404), EMAIL_ALREADY_EXISTS(4
 
 ```toml
 name = "raceup-backend-api"
+routes: api.race-up.net (custom_domain = true : DNS + certificat créés par wrangler deploy) ; workers_dev = true (ancienne URL gardée pendant la transition)
+[dev]: host = "localhost:8787", upstream_protocol = "http" (sinon wrangler dev réécrit l'URL vers api.race-up.net : CORS localhost refusé)
 D1: binding=DB, database=RaceUp-User-Data
 R2: binding=R2, bucket=raceup-project-files
 vars: ENVIRONMENT=production, ACCESS_TOKEN_EXPIRY=900, REFRESH_TOKEN_EXPIRY=604800,
@@ -467,17 +474,19 @@ vars: ENVIRONMENT=production, ACCESS_TOKEN_EXPIRY=900, REFRESH_TOKEN_EXPIRY=6048
       SITE_URL=https://race-up.net, STRIPE_INVOICE_CREATION=true
 secrets: JWT_SECRET, CONSENT_SALT (hash IP RGPD), STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET (optionnels) — via wrangler secret put
 ratelimits: AUTH_RATE_LIMITER (10/60s), FORMS_RATE_LIMITER (5/60s), API_RATE_LIMITER (120/60s) — bindings Workers Rate Limiting
-vars anti-robot: TURNSTILE_MODE=off|monitor|enforce (+ secret TURNSTILE_SECRET_KEY) ; GOOGLE_CLIENT_ID = client public du front (vide = Google refusé)
-triggers: crons = ["17 3 * * *"] → scheduled() → services/retention.ts (test local : wrangler dev --test-scheduled puis GET /__scheduled)
+vars anti-robot: TURNSTILE_MODE=enforce (off|monitor|enforce ; sans secret TURNSTILE_SECRET_KEY = off, donc aucun blocage en local) ; GOOGLE_CLIENT_ID = client public du front (vide = Google refusé)
+triggers: crons = ["17 * * * *"] → scheduled() : veille de sécurité CHAQUE heure + rétention à 03 h UTC seulement (test : npm test, ou wrangler dev puis GET /cdn-cgi/local/scheduled?cron=17+*+*+*+*&time=<ms>)
+⚠️ src/index.ts n'exporte QUE le handler par défaut : workerd refuse tout autre export nommé du module d'entrée (le Worker ne démarre plus)
 ```
 
 ## Commandes
 
 ```bash
 npm run dev               # wrangler dev (localhost:8787)
+npm test                  # tests d'API sur une base locale ISOLÉE (.wrangler/test-state), Turnstile de test, aucun email
 npm run deploy            # wrangler deploy
 npm run db:setup:local    # init + migrations + seed admin (BDD locale)
-npm run db:migrate:local  # applique les migrations 002→009 en local
+npm run db:migrate:local  # applique les migrations 002→012 en local
 npm run stripe:setup      # active Stripe : webhook + secrets STRIPE_* (clé demandée, saisie masquée)
 npx wrangler d1 execute RaceUp-User-Data --file=db/migrations/xxx.sql  # migration manuelle
 npx wrangler secret put JWT_SECRET    # secret signature JWT

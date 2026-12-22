@@ -13,8 +13,10 @@
 ## Priorite haute
 
 - [ ] Activer le paiement en ligne : poser `STRIPE_SECRET_KEY` (`npx wrangler secret put STRIPE_SECRET_KEY`). Le webhook Stripe de test et `STRIPE_WEBHOOK_SECRET` sont deja en place ; pour la production, `npm run stripe:setup` avec la cle live refait les deux
-- [ ] Configurer un custom domain Cloudflare pour l'API (ex: `api.raceup.com`)
-- [ ] Mettre en place des tests automatises (vitest + miniflare)
+- [x] Domaine personnalise de l'API : `api.race-up.net` (2026-12). Reste : basculer les webhooks Stripe (test) et Resend vers `https://api.race-up.net`, puis `workers_dev = false`
+- [x] Tests automatises : `npm test` (node:test + wrangler dev sur base isolee) + CI GitHub Actions (2026-12)
+- [x] Turnstile en mode enforce, veille de securite horaire, purge des comptes vides non confirmes (2026-12)
+- [ ] Rendre le depot GitHub prive (Settings → Danger Zone → Change visibility) : le code de l'API est public
 
 ## Priorite moyenne
 

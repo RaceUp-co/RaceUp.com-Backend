@@ -2,10 +2,11 @@
 
 ## Vue d'ensemble
 
-API REST pour le site raceup.com, deployee sur Cloudflare Workers avec Cloudflare D1 (base de donnees) et R2 (stockage fichiers).
+API REST pour le site race-up.net, deployee sur Cloudflare Workers avec Cloudflare D1 (base de donnees) et R2 (stockage fichiers).
+URL de production : **https://api.race-up.net** (domaine personnalise du Worker, meme site que race-up.net ; l'ancienne URL `raceup-backend-api.jacqueslucas-m2101.workers.dev` reste active pendant la transition).
 
 ```
-Client (raceup.com)
+Client (race-up.net)
        |
        | HTTPS
        v
@@ -58,7 +59,7 @@ Client (raceup.com)
 
 ```
 src/
-├── index.ts                 Point d'entree, security headers, CORS, limites de taille des corps, error handlers (HTTPException -> 4xx), montage routes, export { fetch, scheduled } (cron de purge)
+├── index.ts                 Point d'entree, security headers, CORS, limites de taille des corps, error handlers (HTTPException -> 4xx), montage routes, export { fetch, scheduled } (cron horaire : veille de securite + purge a 03 h UTC)
 ├── types.ts                 Types TS : Bindings, Variables, AppType, User, Project, Ticket, etc.
 ├── routes/
 │   ├── auth.ts              Endpoints auth : register, login, refresh, logout, delete, me + security logging
@@ -124,8 +125,9 @@ src/
 │   ├── stripe.ts            Client Stripe Workers, verification webhook, client Stripe par user (stripe_customers)
 │   ├── support.ts           CRUD D1 : support_tickets (public, sans FK users)
 │   ├── security.ts          Security event logging → D1 security_events (fire-and-forget)
-│   ├── abuse.ts             Anti-abus formulaires publics : domaines jetables, champ piege, quotas par IP, Cloudflare Turnstile (off/monitor/enforce)
-│   ├── retention.ts         Purge planifiee (cron quotidien) des journaux et jetons expires
+│   ├── abuse.ts             Anti-abus formulaires publics : domaines jetables, champ piege, quotas par IP, Cloudflare Turnstile (off/monitor/enforce, echecs journalises)
+│   ├── retention.ts         Purge quotidienne (03 h UTC) des journaux, jetons expires et comptes vides jamais confirmes (30 j)
+│   ├── security-watch.ts    Veille de securite horaire : seuils par heure → email d'alerte a RaceUp (1 toutes les 6 h max)
 │   ├── oauth.ts             OAuth Google (tokeninfo : audience + email_verified) / Apple (JWKS RS256)
 │   ├── cookies.ts           Gestion cookies refresh token
 │   ├── consent.ts           Logique metier consent : create, get, history, withdraw, list, stats, exportCsv (async gen)
@@ -307,7 +309,7 @@ email_deliveries (id PK, resend_id UNIQUE, template, recipient, user_id, subject
 
 | Methode | Route | Description | Auth |
 |---------|-------|-------------|------|
-| POST | /register | Inscription — anti-abus : champ piege `website`, Turnstile optionnel (`turnstile_token`), domaines jetables refuses (`400 EMAIL_DOMAIN_NOT_ALLOWED`), max 5 inscriptions / 24 h / IP (`429`) | Non |
+| POST | /register | Inscription — anti-abus : champ piege `website`, Turnstile obligatoire en mode enforce (`turnstile_token`, sinon `403 BOT_CHECK_FAILED`), domaines jetables refuses (`400 EMAIL_DOMAIN_NOT_ALLOWED`), max 5 inscriptions / 24 h / IP (`429`) | Non |
 | POST | /login | Connexion (+ security log) | Non |
 | POST | /google | OAuth Google — jeton verifie via tokeninfo (audience = `GOOGLE_CLIENT_ID`, non expire, `email_verified`), refuse si `GOOGLE_CLIENT_ID` vide ; comptes staff refuses (`403 PASSWORD_LOGIN_REQUIRED`) | Non |
 | POST | /apple | OAuth Apple (audience = `APPLE_CLIENT_ID`, refuse si vide ; email verifie ; staff refuse) | Non |
@@ -396,7 +398,7 @@ Voir la section **Paiements Stripe** ci-dessous (flux, statuts, securite).
 |---------|-------|-------------|------|
 | POST | / | Creer un ticket support | Non |
 
-**Anti-abus :** `FORMS_RATE_LIMITER` (5/min/IP) + champ piege `website` (faux succes, rien n'est stocke) + Turnstile optionnel + domaines jetables refuses + **3 demandes max / 24 h par adresse** (`429 TOO_MANY_REQUESTS`). L'accuse de reception ne reprend PLUS le message (sinon : relais de spam signe race-up.net) et il est plafonne (3 / 24 h par destinataire, 30 / h au total).
+**Anti-abus :** `FORMS_RATE_LIMITER` (5/min/IP) + champ piege `website` (faux succes, rien n'est stocke) + Turnstile (`turnstile_token`, `403 BOT_CHECK_FAILED` en mode enforce) + domaines jetables refuses + **3 demandes max / 24 h par adresse** (`429 TOO_MANY_REQUESTS`). L'accuse de reception ne reprend PLUS le message (sinon : relais de spam signe race-up.net) et il est plafonne (3 / 24 h par destinataire, 30 / h au total).
 
 **Categories :** `account_issue`, `account_hacked`, `project_inaccessible`, `bug`, `billing`, `gdpr`, `question`, `other`, `quote_request` (demande de devis : page contact / configurateur)
 
@@ -798,6 +800,10 @@ discussion, consultables via l'API Resend. Le MX racine de `race-up.net` pointe 
 
 Le refresh token est stocke **hashe en SHA-256** dans D1 — jamais en clair.
 
+Il est aussi pose dans le cookie `raceup_session` (HttpOnly, **host-only** : jamais d'attribut `Domain`, donc jamais envoye aux autres sous-domaines de race-up.net). En production il est `Secure` et :
+- `SameSite=Lax` sur `api.race-up.net` : meme site que `race-up.net`, le cookie est premier-partie, accepte par Safari et Firefox (restauration de session via `/api/auth/refresh-session`) ;
+- `SameSite=None` sur l'ancienne URL `workers.dev` : cookie tiers, souvent bloque, le front se rabat alors sur le refresh token du localStorage.
+
 ### Controle d'acces projets
 
 Les endpoints `/api/projects` utilisent un helper `assertProjectAccess` qui verifie :
@@ -822,12 +828,15 @@ Cela permet aux admins de consulter et gerer tous les projets depuis le dashboar
 | Erreurs HTTP | `onError` renvoie le statut des `HTTPException` (JSON malforme → `400 BAD_REQUEST`, et non 500) |
 | OAuth Google | Audience verifiee (tokeninfo `aud`/`azp` = `GOOGLE_CLIENT_ID`) + `email_verified` + expiration : empeche la connexion avec un jeton emis pour une AUTRE application (prise de controle de compte) |
 | Rattachement OAuth | Compte email/mot de passe jamais confirme + connexion Google/Apple de la meme adresse → mot de passe invalide et sessions revoquees avant rattachement (anti pre-detournement). Comptes staff : OAuth refuse |
-| Inscription | Domaines jetables/reserves refuses, champ piege, 5 inscriptions / 24 h / IP (`security_events.register`), Turnstile optionnel |
+| Inscription | Domaines jetables/reserves refuses, champ piege, 5 inscriptions / 24 h / IP (`security_events.register`), Turnstile en mode enforce |
 | Projets | Creation reservee au staff ; un client obtient un projet en payant l'acompte (fulfillOrder) ou via devis |
 | Paiements | Max 5 acomptes en attente / 24 h / client (`429 TOO_MANY_PENDING_ORDERS`), sessions Checkout expirees apres 1 h, statut de session limite a 120/min/IP |
 | Emails | Prenoms filtres dans les formules d'appel (`safeGreetingName`), coupe-circuits horaires sur les notifications internes et accuses de reception (`countRecentDeliveries`) |
 | Dashboard | Cookie signe avec une cle DERIVEE de JWT_SECRET (separation des usages), role relu en base a chaque requete (un admin retrograde perd l'acces immediatement) |
-| Retention | Cron quotidien (`services/retention.ts`) : request_logs 90 j, security_events 1 an, page_views 13 mois, email_deliveries 1 an, refresh/email tokens expires. Jamais purges : orders, cookie_consents, comptes, projets |
+| Retention | Purge quotidienne a 03 h UTC (`services/retention.ts`) : request_logs 90 j, security_events 1 an, page_views 13 mois, email_deliveries 1 an, refresh/email tokens expires, comptes vides non confirmes 30 j. Jamais purges : orders, cookie_consents, projets, comptes actifs |
+| Turnstile | Mode `enforce` : jeton obligatoire sur l'inscription, le support et la demande de devis (widget « managed » race-up.net, invisible pour la plupart des visiteurs). Chaque echec est journalise (`security_events.bot_blocked`, details `<scope> turnstile:<codes> (<mode>)`). Panne de Cloudflare (`network-error`, `http-5xx`, `internal-error`) ou secret absent/invalide : requete ACCEPTEE et `console.error` (les autres protections restent actives) plutot que de bloquer tous les visiteurs |
+| Comptes non confirmes | Compte email jamais confirme en 30 j ET vide (aucun projet, paiement, avis, ticket, message, fichier, ni session encore valide) : supprime par la purge quotidienne (RGPD : minimisation). Jamais concernes : le staff, les comptes Google/Apple |
+| Veille de securite | Cron horaire (`services/security-watch.ts`) : email d'alerte si un seuil est atteint sur l'heure ecoulee (voir ci-dessous) |
 | CORS | Origines detenues par RaceUp uniquement : `https://race-up.net`, `https://www.race-up.net` ; `http://localhost[:port]` accepte SEULEMENT si l'API tourne elle-meme en local. (`raceup.com` — domaine tiers — et `*.raceup-com.pages.dev` — projet inexistant, donc reservable par n'importe qui — retires en 2026-12 : le CORS est en `credentials: true`) — `utils/origins.ts` |
 | Rate limiting | Workers Rate Limiting par IP (`middleware/rate-limit.ts`) : `AUTH_RATE_LIMITER` 10/min (register, login, OAuth, suppression de compte, login dashboard, paiements), `FORMS_RATE_LIMITER` 5/min (support / devis, tickets et messages de projet), `API_RATE_LIMITER` 120/min (refresh, pages vues, consentement, statut de paiement, uploads) → `429 RATE_LIMITED` |
 | XSS dashboard | Cellules echappees par defaut, HTML uniquement via `html\`\`` (auto-echappement) |
@@ -835,6 +844,21 @@ Cela permet aux admins de consulter et gerer tous les projets depuis le dashboar
 | Upload validation | MIME type + taille verifie cote serveur (non-admin) ; extension de la cle R2 assainie (`[a-z0-9]{1,10}`), nom d'origine borne (200) ; fichiers R2 supprimes a la suppression du compte (y compris par l'utilisateur lui-meme) |
 | IDs | UUID v4 non predictibles (`crypto.randomUUID()`) |
 | Security audit | Logging des login, suppressions, changements de role dans `security_events` |
+
+### Veille de securite (alertes)
+
+Chaque heure (cron `17 * * * *`), `services/security-watch.ts` compte l'heure ecoulee et envoie un email a `EMAIL_ADMIN` si un indicateur atteint son seuil. Les protections restent automatiques : l'alerte sert a reagir vite (bloquer une IP dans le WAF Cloudflare, verifier une panne).
+
+| Indicateur | Source | Seuil / heure |
+|---|---|---|
+| Echecs de connexion | `security_events.login_failed` | 30 |
+| Robots bloques (champ piege, Turnstile) | `security_events.bot_blocked` | 20 |
+| Inscriptions | `security_events.register` | 15 |
+| Erreurs serveur | `request_logs` 5xx | 10 |
+| Requetes limitees | `request_logs` 429 | 100 |
+| Acces refuses | `request_logs` 401/403 | 300 |
+
+Seuils tres au-dessus du trafic mesure en production (dec. 2026, 60 jours : 3 echecs de connexion/h au pire, 2 erreurs 5xx/h, 44 refus 401/403/h ; les 404 des scanners, jusqu'a 760/h, ne declenchent rien). L'email (gabarit `admin_security_alert`, FR) liste tous les indicateurs et les 5 IP les plus actives parmi les refus. **Une alerte toutes les 6 h au plus** (comptee dans `email_deliveries`) : une attaque qui dure n'inonde pas la boite. Une veille en echec ne fait jamais echouer la purge.
 
 ## Format de reponse standardise
 
@@ -882,6 +906,30 @@ Cela permet aux admins de consulter et gerer tous les projets depuis le dashboar
 | API_RATE_LIMITER | Rate limit | 120 requetes / 60 s par IP (endpoints publics a fort volume) |
 | GOOGLE_CLIENT_ID | Env var | Client OAuth Google (public, = `NEXT_PUBLIC_GOOGLE_CLIENT_ID` du front). Vide → connexion Google refusee |
 | APPLE_CLIENT_ID | Env var | Service ID Apple. Vide → connexion Apple refusee |
-| TURNSTILE_SECRET_KEY | Secret (optionnel) | Secret du widget Cloudflare Turnstile |
-| TURNSTILE_MODE | Env var | `off` (defaut) / `monitor` / `enforce` — verification anti-robot de l'inscription et du support |
-| Cron `17 3 * * *` | Trigger | Purge quotidienne (`services/retention.ts`, handler `scheduled` de `index.ts`) |
+| TURNSTILE_SECRET_KEY | Secret (optionnel) | Secret du widget Cloudflare Turnstile « race-up.net » (absent → verification desactivee) |
+| TURNSTILE_MODE | Env var | `enforce` / `monitor` / `off` — verification anti-robot de l'inscription, du support et de la demande de devis |
+| Cron `17 * * * *` | Trigger | Handler `scheduled` de `index.ts` : veille de securite chaque heure, purge (`services/retention.ts`) a 03 h UTC. ⚠️ `index.ts` n'exporte QUE le handler par defaut (workerd refuse tout autre export nomme) |
+| routes | Domaine | `api.race-up.net` en custom domain (DNS + certificat crees par `wrangler deploy`) |
+| workers_dev | URL | `true` : l'ancienne URL workers.dev reste active (anciens onglets, webhooks Stripe test / Resend). A passer a `false` apres bascule des webhooks |
+| [dev] | Local | `host = "localhost:8787"`, `upstream_protocol = "http"` : sans cela `wrangler dev` reecrit l'URL des requetes vers api.race-up.net (CORS localhost refuse, testeur de la doc vers la prod) |
+
+## Tests et integration continue
+
+`npm test` (`scripts/test-api.mjs`) lance une suite de bout en bout, sans compte Cloudflare :
+
+1. base D1 locale **vierge et isolee** dans `.wrangler/test-state` (schema + toutes les migrations ; jamais la base de dev ni la production) ;
+2. `wrangler dev` sur `127.0.0.1:8799` avec des reglages de test : secrets factices, Turnstile en `enforce` avec la cle secrete de TEST de Cloudflare (`1x0000…AA` : le jeton factice `XXXX.DUMMY.TOKEN.XXXX` passe), emails desactives (`RESEND_API_KEY` vide : journalises en `skipped`). Refus de demarrer si `.dev.vars` contient une cle Resend ou Stripe ;
+3. `node --test tests/*.test.mjs` (fichiers en parallele, une plage d'IP par fichier), puis arret du serveur. En cas d'echec : fin du journal wrangler affichee (complet dans `.wrangler/test-state/wrangler-dev.log`).
+
+| Fichier | Couvre |
+|---|---|
+| `01-http` | JSON malforme → 400, format d'erreur, corps > 100 Ko → 413, en-tetes, robots.txt, CORS (race-up.net/www oui ; raceup.com, pages.dev, `null` non ; localhost en local) |
+| `02-register` | Domaines refuses, champ piege, Turnstile absent → 403, email normalise, cookie host-only `SameSite=Lax`, doublon, quota 5/IP/24 h |
+| `03-session` | Connexion, `/me`, creation de projet refusee au client, refresh concurrents (tolerance 30 s) puis rejeu refuse, logout, jeton Google invalide |
+| `04-support` | Demande valide, champ piege (faux succes), Turnstile, quota 3/adresse/24 h, message de validation |
+| `05-tracking` | Pages vues (navigateur, robot, URL absolue refusee) |
+| `06-scheduled` | Cron : alerte de securite puis silence 6 h ; purge des comptes vides non confirmes, et seulement a 03 h UTC |
+
+Le cron est declenche par `GET /cdn-cgi/local/scheduled?cron=…&time=<ms>` (heure simulee) ; le passe est simule en ecrivant dans la base locale (`wrangler d1 execute --local --persist-to`, appel **asynchrone** : un appel bloquant fige la boucle d'evenements et le fetch suivant reutilise une connexion keep-alive deja fermee → ECONNRESET).
+
+**CI** (`.github/workflows/ci.yml`, a chaque push sur `main` et chaque pull request) : `npm ci`, `tsc --noEmit`, `npm audit --omit=dev --audit-level=high`, `npm test`.
