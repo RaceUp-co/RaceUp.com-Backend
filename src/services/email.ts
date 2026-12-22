@@ -182,6 +182,33 @@ type DeliveryLog = {
 
 // Le journal ne doit jamais casser un envoi : en cas d'echec D1 (table absente avant
 // migration, base indisponible), on se contente d'un log console.
+/**
+ * Emails journalises recemment pour un gabarit (et optionnellement un destinataire).
+ * Sert de coupe-circuit : un formulaire public spamme ne doit pas transformer race-up.net
+ * en relais d'emails (reputation du domaine, quota Resend, boite RaceUp noyee).
+ */
+export async function countRecentDeliveries(
+  env: Bindings,
+  filter: { template: string; recipient?: string },
+  windowMs: number
+): Promise<number> {
+  const since = new Date(Date.now() - windowMs).toISOString();
+  try {
+    const row = filter.recipient
+      ? await env.DB.prepare(
+          'SELECT COUNT(*) AS n FROM email_deliveries WHERE template = ? AND recipient = ? AND created_at >= ?'
+        )
+          .bind(filter.template, filter.recipient, since)
+          .first<{ n: number }>()
+      : await env.DB.prepare('SELECT COUNT(*) AS n FROM email_deliveries WHERE template = ? AND created_at >= ?')
+          .bind(filter.template, since)
+          .first<{ n: number }>();
+    return row?.n ?? 0;
+  } catch {
+    return 0; // le coupe-circuit ne doit jamais empecher un envoi legitime
+  }
+}
+
 async function logDelivery(env: Bindings, log: DeliveryLog): Promise<void> {
   const now = new Date().toISOString();
   try {

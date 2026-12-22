@@ -30,6 +30,10 @@ export type Bindings = {
   // Limitation de debit (Workers Rate Limiting) — optionnels : absents en dev/tests
   AUTH_RATE_LIMITER?: RateLimiter;
   FORMS_RATE_LIMITER?: RateLimiter;
+  API_RATE_LIMITER?: RateLimiter;
+  // Cloudflare Turnstile (anti-robots) : secret optionnel + mode off|monitor|enforce
+  TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_MODE?: string;
 };
 
 // Binding Workers Rate Limiting (type minimal, independant de la version de workers-types)
@@ -37,7 +41,7 @@ export type RateLimiter = {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 };
 
-export type RateLimiterName = 'AUTH_RATE_LIMITER' | 'FORMS_RATE_LIMITER';
+export type RateLimiterName = 'AUTH_RATE_LIMITER' | 'FORMS_RATE_LIMITER' | 'API_RATE_LIMITER';
 
 export type Variables = {
   jwtPayload: {

@@ -26,6 +26,15 @@ const CATEGORY_LABELS: Record<string, string> = {
   quote_request: 'Demande de devis',
 };
 
+// Demandes recentes d'une meme adresse (quota anti-spam du formulaire public)
+export async function countRecentTicketsByEmail(db: D1Database, email: string, windowMs: number): Promise<number> {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS n FROM support_tickets WHERE email = ? AND created_at >= ?')
+    .bind(email, new Date(Date.now() - windowMs).toISOString())
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 export async function createSupportTicket(
   db: D1Database,
   email: string,

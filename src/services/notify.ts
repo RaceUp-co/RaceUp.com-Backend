@@ -1,5 +1,5 @@
 import type { Bindings, Order, ReviewWithContext, SupportTicket, User } from '../types';
-import { getEmailConfig, sendEmail } from './email';
+import { countRecentDeliveries, getEmailConfig, sendEmail } from './email';
 import { CATALOG, describeConfiguration, isServiceId, priceConfiguration } from '../data/catalog';
 import { formatEuros, formatFileSize } from '../utils/money';
 import type { EmailLang } from '../emails/layout';
@@ -32,8 +32,37 @@ export function asLang(value: string | null | undefined): EmailLang {
   return value === 'en' ? 'en' : 'fr';
 }
 
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+// Plafonds horaires des notifications declenchees par des formulaires publics
+const FLOOD_LIMITS = {
+  admin_new_user: 20,
+  admin_support_received: 30,
+  admin_project_ticket: 60,
+  support_received: 30, // accuses de reception, tous destinataires confondus
+};
+const MAX_SUPPORT_ACKS_PER_RECIPIENT_PER_DAY = 3;
+
+async function isFlooded(env: Bindings, template: keyof typeof FLOOD_LIMITS): Promise<boolean> {
+  const flooded = (await countRecentDeliveries(env, { template }, HOUR_MS)) >= FLOOD_LIMITS[template];
+  if (flooded) console.warn(`Email ${template} suspendu : plafond horaire atteint`);
+  return flooded;
+}
+
+/**
+ * Prenom affiche dans une formule d'appel ("Bonjour X,"). Le nom est saisi librement
+ * (inscription, formulaire de contact) et l'email part vers une adresse NON verifiee :
+ * sans filtre, "Bonjour <gagnez 1000 EUR sur site-pirate.com>" partirait depuis
+ * race-up.net. Seuls lettres, espaces, tirets et apostrophes passent ; sinon, formule neutre.
+ */
+export function safeGreetingName(name: string | null | undefined): string {
+  const value = (name ?? '').trim();
+  return /^[\p{L}\p{M}][\p{L}\p{M}' -]{0,49}$/u.test(value) ? value : '';
+}
+
 function firstName(user: Pick<User, 'first_name'>): string {
-  return (user.first_name ?? '').trim();
+  return safeGreetingName(user.first_name);
 }
 
 function fullName(user: Pick<User, 'first_name' | 'last_name'>): string {
@@ -273,6 +302,7 @@ export async function notifyLoginLocked(
 }
 
 export async function notifyNewUser(env: Bindings, user: User): Promise<void> {
+  if (await isFlooded(env, 'admin_new_user')) return;
   const config = getEmailConfig(env);
   const email = authEmails.adminNewUser({
     siteUrl: siteUrl(env),
@@ -462,15 +492,21 @@ export async function notifySupportTicket(env: Bindings, ticket: SupportTicket):
     metadata = null;
   }
 
+  // L'accuse de reception part vers une adresse saisie librement : il ne reprend PAS le
+  // message (sinon : relais de spam signe RaceUp) et il est plafonne par destinataire.
   const client = supportEmails.supportReceived({
     lang,
-    name: ticket.name,
+    name: safeGreetingName(ticket.name),
     ticketId: ticket.id,
     category: ticket.category,
     priority: ticket.priority,
-    message: ticket.message,
     siteUrl: siteUrl(env),
   });
+  const sendAck =
+    !(await isFlooded(env, 'support_received')) &&
+    (await countRecentDeliveries(env, { template: 'support_received', recipient: ticket.email }, DAY_MS)) <
+      MAX_SUPPORT_ACKS_PER_RECIPIENT_PER_DAY;
+  const sendAdmin = !(await isFlooded(env, 'admin_support_received'));
 
   const admin = supportEmails.adminSupportReceived({
     ticketId: ticket.id,
@@ -485,31 +521,33 @@ export async function notifySupportTicket(env: Bindings, ticket: SupportTicket):
   });
 
   await Promise.all([
-    sendEmail(env, {
-      to: ticket.email,
-      subject: client.subject,
-      html: client.html,
-      text: client.text,
-      template: 'support_received',
-      idempotencyKey: `support_received:${ticket.id}`,
-    }),
-    sendEmail(env, {
-      to: config.admin,
-      subject: admin.subject,
-      html: admin.html,
-      text: admin.text,
-      template: 'admin_support_received',
-      // Repondre a l'alerte ecrit directement au demandeur : zero copier-coller.
-      replyTo: ticket.email,
-      idempotencyKey: `admin_support_received:${ticket.id}`,
-    }),
+    sendAck &&
+      sendEmail(env, {
+        to: ticket.email,
+        subject: client.subject,
+        html: client.html,
+        text: client.text,
+        template: 'support_received',
+        idempotencyKey: `support_received:${ticket.id}`,
+      }),
+    sendAdmin &&
+      sendEmail(env, {
+        to: config.admin,
+        subject: admin.subject,
+        html: admin.html,
+        text: admin.text,
+        template: 'admin_support_received',
+        // Repondre a l'alerte ecrit directement au demandeur : zero copier-coller.
+        replyTo: ticket.email,
+        idempotencyKey: `admin_support_received:${ticket.id}`,
+      }),
   ]);
 }
 
 export async function notifySupportClosed(env: Bindings, ticket: SupportTicket): Promise<void> {
   const email = supportEmails.supportClosed({
     lang: 'fr',
-    name: ticket.name,
+    name: safeGreetingName(ticket.name),
     ticketId: ticket.id,
     category: ticket.category,
     siteUrl: siteUrl(env),
@@ -653,6 +691,7 @@ export async function notifyTicketMessage(
     return;
   }
 
+  if (await isFlooded(env, 'admin_project_ticket')) return;
   const email = projectEmails.adminProjectTicketActivity({
     kind: params.isNewTicket ? 'created' : 'message',
     projectName: params.project.name,

@@ -11,7 +11,7 @@ export const consentInputSchema = z.object({
   categories: consentCategoriesSchema,
   policy_version: z.string().regex(/^v\d+\.\d+\.\d+$/),
   consent_method: z.enum(['accept_all', 'reject_all', 'custom', 'banner_dismiss']),
-  source_url: z.string().url().optional(),
+  source_url: z.string().max(500).url().optional(),
 });
 
 export const withdrawInputSchema = z.object({
@@ -26,12 +26,12 @@ export const consentStatusQuerySchema = z.object({
 export const consentFiltersSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(50),
-  policy_version: z.string().optional(),
-  user_id: z.string().optional(),
+  policy_version: z.string().max(20).optional(),
+  user_id: z.string().max(64).optional(),
   consent_method: z.enum(['accept_all', 'reject_all', 'custom', 'banner_dismiss']).optional(),
   country: z.string().length(2).optional(),
-  date_from: z.string().optional(),
-  date_to: z.string().optional(),
+  date_from: z.string().max(30).optional(),
+  date_to: z.string().max(30).optional(),
   status: z.enum(['active', 'withdrawn', 'expired']).optional(),
 });
 

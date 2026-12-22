@@ -186,7 +186,7 @@ const previews: { name: string; email: Email }[] = [
     name: 'support_received',
     email: supportEmails.supportReceived({
       lang: 'fr', name: CLIENT.firstName, ticketId: 'd51f8a2c-3e6b-4d9a-8c7f-1b4e2a9d6c83',
-      category: 'project_inaccessible', priority: 'normal', message: SUPPORT_MESSAGE, siteUrl: SITE,
+      category: 'project_inaccessible', priority: 'normal', siteUrl: SITE,
     }),
   },
   {

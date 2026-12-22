@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { validationHook } from '../validators/hook';
 import type { AppType } from '../types';
 import {
   consentInputSchema,
@@ -16,6 +17,7 @@ import {
 } from '../services/consent';
 import { hashIP, getClientIP } from '../utils/hash';
 import { authMiddleware } from '../middleware/auth';
+import { rateLimit } from '../middleware/rate-limit';
 
 const consent = new Hono<AppType>();
 
@@ -23,7 +25,7 @@ const consent = new Hono<AppType>();
  * POST /api/consent — Enregistre un nouveau consentement.
  * Optionnellement authentifie (si JWT present, lie au user_id).
  */
-consent.post('/', zValidator('json', consentInputSchema), async (c) => {
+consent.post('/', rateLimit('API_RATE_LIMITER', 'consent'), zValidator('json', consentInputSchema, validationHook), async (c) => {
   const input = c.req.valid('json');
   const db = c.env.DB;
   const salt = c.env.CONSENT_SALT;
@@ -65,7 +67,7 @@ consent.post('/', zValidator('json', consentInputSchema), async (c) => {
  * GET /api/consent/status?consent_id=xxx
  * Verifie si un consent est valide + retourne les categories.
  */
-consent.get('/status', zValidator('query', consentStatusQuerySchema), async (c) => {
+consent.get('/status', rateLimit('API_RATE_LIMITER', 'consent'), zValidator('query', consentStatusQuerySchema, validationHook), async (c) => {
   const { consent_id } = c.req.valid('query');
   const db = c.env.DB;
   const currentPolicy = c.env.POLICY_VERSION ?? 'v1.0.0';
@@ -122,7 +124,7 @@ consent.get('/policy', (c) => {
  * POST /api/consent/withdraw
  * L'utilisateur retire son consentement (sans supprimer la preuve).
  */
-consent.post('/withdraw', zValidator('json', withdrawInputSchema), async (c) => {
+consent.post('/withdraw', rateLimit('API_RATE_LIMITER', 'consent'), zValidator('json', withdrawInputSchema, validationHook), async (c) => {
   const { consent_id, reason } = c.req.valid('json');
   const db = c.env.DB;
   await withdrawConsent(db, consent_id, reason ?? 'user_request');

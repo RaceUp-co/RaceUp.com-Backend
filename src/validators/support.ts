@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { emailRule, honeypotRule, turnstileRule } from './auth';
 
 const CATEGORIES = [
   'account_issue',
@@ -13,9 +14,9 @@ const CATEGORIES = [
 ] as const;
 
 const metadataSchema = z.object({
-  account_email: z.string().email().optional(),
+  account_email: emailRule.optional(),
   username: z.string().max(30).optional(),
-  incident_date: z.string().optional(),
+  incident_date: z.string().max(30).optional(),
   project_name: z.string().max(100).optional(),
   page_url: z.string().max(500).optional(),
   browser: z.string().max(100).optional(),
@@ -28,22 +29,20 @@ const metadataSchema = z.object({
 }).optional();
 
 export const createSupportTicketSchema = z.object({
-  email: z
-    .string()
-    .email('Email invalide.')
-    .transform((val) => val.toLowerCase().trim()),
+  email: emailRule,
   name: z
     .string()
     .min(2, 'Le nom doit contenir au moins 2 caractères.')
     .max(100, 'Le nom ne peut pas dépasser 100 caractères.'),
-  category: z.enum(CATEGORIES, {
-    errorMap: () => ({ message: 'Catégorie invalide.' }),
-  }),
+  category: z.enum(CATEGORIES, { error: 'Catégorie invalide.' }),
   message: z
     .string()
     .min(10, 'Le message doit contenir au moins 10 caractères.')
     .max(5000, 'Le message ne peut pas dépasser 5000 caractères.'),
   metadata: metadataSchema,
+  // Anti-robots (cf. validators/auth.ts) : champ invisible + jeton Turnstile
+  website: honeypotRule,
+  turnstile_token: turnstileRule,
 });
 
 export const supportTicketFilterSchema = z.object({

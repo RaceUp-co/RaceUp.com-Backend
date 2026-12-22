@@ -47,9 +47,9 @@ export function supportReceived(p: {
   ticketId: string;
   category: string;
   priority: string;
-  message: string;
   siteUrl: string;
 }): Email {
+  // Pas de reprise du message : l'adresse du destinataire n'est pas verifiee (cf. notify.ts)
   const reference = p.ticketId.slice(0, 8).toUpperCase();
   const sla = (SLA[p.priority as keyof typeof SLA] ?? SLA.normal)[p.lang];
   const isQuote = p.category === 'quote_request';
@@ -78,7 +78,6 @@ export function supportReceived(p: {
     { label: p.lang === 'fr' ? 'Date' : 'Date', value: new Date().toLocaleString(p.lang === 'fr' ? 'fr-FR' : 'en-GB') },
   ];
 
-  const recap = p.lang === 'fr' ? 'Votre message :' : 'Your message:';
   const reply =
     p.lang === 'fr'
       ? 'Vous pouvez répondre directement à cet email pour ajouter une précision ou une capture d’écran.'
@@ -96,12 +95,10 @@ export function supportReceived(p: {
         paragraph(esc(intro)),
         paragraph(`<strong>${esc(delay)}</strong>`),
         table(rows),
-        paragraph(`<span style="color:#6b6b80;font-size:13px;">${esc(recap)}</span>`),
-        callout(esc(p.message).replace(/\n/g, '<br>')),
         paragraph(`<span style="color:#6b6b80;font-size:13px;">${esc(reply)}</span>`),
       ].join('\n'),
     }),
-    text: textBlock([hello, '', intro, delay, '', textRows(rows), '', recap, p.message, '', reply]),
+    text: textBlock([hello, '', intro, delay, '', textRows(rows), '', reply]),
   };
 }
 

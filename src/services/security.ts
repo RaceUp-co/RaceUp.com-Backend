@@ -7,7 +7,10 @@ export type SecurityEventType =
   | 'password_changed'
   | 'email_changed'
   | 'email_verified'
-  | 'admin_user_deleted';
+  | 'admin_user_deleted'
+  | 'register' // inscription reussie (alimente le plafond d'inscriptions par IP)
+  | 'oauth_refused' // connexion Google/Apple refusee sur un compte staff
+  | 'bot_blocked'; // champ piege rempli / verification anti-robot echouee
 
 // ---------- Verrou anti brute-force (connexion API + dashboard) ----------
 // Les echecs sont journalises avec details = "email=<email> (...)". Le verrou compte les echecs
