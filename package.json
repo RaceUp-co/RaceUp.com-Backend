@@ -7,21 +7,21 @@
     "deploy": "wrangler deploy",
     "db:init:local": "wrangler d1 execute RaceUp-User-Data --local --file=./db/schema.sql",
     "db:init:remote": "wrangler d1 execute RaceUp-User-Data --remote --file=./db/schema.sql",
-    "db:migrate:local": "wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/002_request_logs.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/003_missing_tables_local.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/004-projects-columns.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/005-support-tickets.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/006-security-events.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/007-cookie-consents.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/008-maintenance.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/009-orders.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/010-emails.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/011-reviews.sql",
+    "db:migrate:local": "wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/002_request_logs.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/003_missing_tables_local.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/004-projects-columns.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/005-support-tickets.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/006-security-events.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/007-cookie-consents.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/008-maintenance.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/009-orders.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/010-emails.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/011-reviews.sql && wrangler d1 execute RaceUp-User-Data --local --file=./db/migrations/012-abuse-indexes.sql",
     "db:seed:local": "node scripts/seed-local-admin.mjs",
     "db:setup:local": "npm run db:init:local && npm run db:migrate:local && npm run db:seed:local",
     "stripe:setup": "node scripts/stripe-setup.mjs",
     "emails:preview": "esbuild scripts/preview-emails.ts --bundle --platform=node --format=esm --outfile=.wrangler/tmp/preview-emails.mjs --log-level=warning && node .wrangler/tmp/preview-emails.mjs"
   },
   "dependencies": {
-    "@hono/zod-validator": "^0.5.0",
-    "hono": "^4.13.12",
-    "stripe": "^22.0.1",
-    "zod": "^3.24.0"
+    "@hono/zod-validator": "^0.9.2",
+    "hono": "^4.13.28",
+    "stripe": "^22.6.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250101.0",
+    "@cloudflare/workers-types": "^5.20261217.1",
     "typescript": "^5.7.0",
-    "wrangler": "^4.0.0"
+    "wrangler": "^4.177.0"
   }
 }

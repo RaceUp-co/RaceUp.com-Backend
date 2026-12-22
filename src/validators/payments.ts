@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { Context } from 'hono';
 
 const ORDER_STATUSES = [
   'awaiting_payment',
@@ -36,28 +35,3 @@ export const adminPurchasesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
-
-// Hook zValidator : erreurs au format standard {success:false, error:{code, message}}
-export function validationHook(
-  result: { success: boolean; error?: z.ZodError },
-  c: Context
-): Response | undefined {
-  if (result.success) return undefined;
-  const issue = result.error?.issues[0];
-  if (issue?.path[0] === 'accept_terms') {
-    return c.json(
-      { success: false, error: { code: 'TERMS_NOT_ACCEPTED', message: 'Vous devez accepter les CGV.' } },
-      400
-    );
-  }
-  return c.json(
-    {
-      success: false,
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: issue ? `${issue.path.join('.') || 'body'} : ${issue.message}` : 'Requête invalide.',
-      },
-    },
-    400
-  );
-}

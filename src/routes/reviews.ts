@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { validationHook } from '../validators/hook';
 import type { AppType } from '../types';
 import { authMiddleware } from '../middleware/auth';
 import { rateLimit } from '../middleware/rate-limit';
@@ -16,7 +17,6 @@ import {
   updateReview,
 } from '../services/review';
 import { createReviewSchema, updateReviewSchema } from '../validators/reviews';
-import { validationHook } from '../validators/payments';
 import { notifyNewReview } from '../services/notify';
 import { background } from '../utils/background';
 

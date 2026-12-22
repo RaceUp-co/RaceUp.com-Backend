@@ -15,7 +15,7 @@ const linkRule = z
   .optional();
 
 export const createReviewSchema = z.object({
-  project_id: z.string().min(1, 'Le projet est requis.'),
+  project_id: z.string().min(1, 'Le projet est requis.').max(64),
   author_company: z
     .string()
     .trim()
