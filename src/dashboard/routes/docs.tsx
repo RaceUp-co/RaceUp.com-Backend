@@ -107,10 +107,8 @@ const docsRoutes = new Hono<AppType>();
 
 docsRoutes.get('/docs', (c) => {
   const session = c.get('dashboardSession');
-  const isProd = c.env.ENVIRONMENT === 'production';
-  const apiBase = isProd
-    ? 'https://raceup-backend-api.jacqueslucas-m2101.workers.dev'
-    : 'http://localhost:8787';
+  // Le testeur appelle l'hote qui sert le dashboard (api.race-up.net, workers.dev ou local)
+  const apiBase = new URL(c.req.url).origin;
 
   return c.html(
     <Layout title="Documentation API" currentPath="/dashboard/docs" role={session.role}>

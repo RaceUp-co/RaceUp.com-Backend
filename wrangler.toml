@@ -3,6 +3,20 @@ main = "src/index.ts"
 compatibility_date = "2025-12-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Domaine de l'API : api.race-up.net est sur le MEME SITE que race-up.net. Le cookie de
+# session y est donc premier-partie (accepte par Safari et Firefox, contrairement a
+# workers.dev) et la zone race-up.net applique ses protections. Le DNS et le certificat sont
+# crees par `wrangler deploy`. workers.dev reste actif : webhook Resend, anciens liens.
+routes = [{ pattern = "api.race-up.net", custom_domain = true }]
+workers_dev = true
+
+# En local, wrangler dev reecrirait l'URL de chaque requete vers l'hote de la route
+# (api.race-up.net) : le CORS refuserait alors localhost (front en dev) et le testeur de
+# la doc viserait la production. On garde l'adresse locale.
+[dev]
+host = "localhost:8787"
+upstream_protocol = "http"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "RaceUp-User-Data"
@@ -65,7 +79,7 @@ EMAIL_FROM_NAME = "RaceUp"
 EMAIL_REPLY_TO = "support@race-up.net"
 # Destinataire des notifications internes (commandes, support, inscriptions)
 EMAIL_ADMIN = "raceup.co@gmail.com"
-DASHBOARD_URL = "https://raceup-backend-api.jacqueslucas-m2101.workers.dev/dashboard"
+DASHBOARD_URL = "https://api.race-up.net/dashboard"
 
 # Observabilité Cloudflare
 # Logs actives : sans eux, une 500 en production est impossible a diagnostiquer.

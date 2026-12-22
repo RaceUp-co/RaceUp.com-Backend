@@ -23,7 +23,7 @@ import type { OrderView } from '../src/emails/orders';
 type Email = { subject: string; html: string; text: string };
 
 const SITE = 'https://race-up.net';
-const DASH = 'https://raceup-backend-api.jacqueslucas-m2101.workers.dev/dashboard';
+const DASH = 'https://api.race-up.net/dashboard';
 const FROM = 'RaceUp <no-reply@race-up.net>';
 
 // Jeton factice de la bonne forme (64 caracteres hexa) : les liens ressemblent aux vrais.

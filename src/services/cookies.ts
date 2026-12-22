@@ -21,28 +21,24 @@ function isProduction(env: { ENVIRONMENT?: string }, c?: Context): boolean {
 }
 
 /**
- * Détermine le domaine du cookie en fonction du hostname de l'API.
- * Retourne undefined si le domaine est un sous-domaine workers.dev (pas de cookie domain nécessaire).
+ * Politique SameSite selon le domaine qui sert l'API :
+ * - api.race-up.net : MEME SITE que race-up.net → Lax. Le cookie est premier-partie (Safari
+ *   et Firefox l'acceptent) et un site tiers ne peut pas le faire envoyer dans une requete.
+ * - *.workers.dev : site DIFFERENT de race-up.net → None, seule valeur que le navigateur
+ *   envoie en cross-site (cookie tiers, bloque par Safari/Firefox : repli localStorage).
+ * - local (http://localhost) : Lax.
  */
-function getCookieDomain(c: Context): string | undefined {
-  const hostname = new URL(c.req.url).hostname;
-  // Sur workers.dev, ne pas forcer de domaine — le navigateur utilisera le domaine exact
-  if (hostname.endsWith('.workers.dev') || hostname === 'localhost' || hostname === '127.0.0.1') {
-    return undefined;
-  }
-  // Sur un domaine custom (ex: api.race-up.net), utiliser le domaine parent
-  const parts = hostname.split('.');
-  if (parts.length >= 2) {
-    return '.' + parts.slice(-2).join('.');
-  }
-  return undefined;
+function sameSitePolicy(c: Context, prod: boolean): 'Lax' | 'None' {
+  if (!prod) return 'Lax';
+  return new URL(c.req.url).hostname.endsWith('.workers.dev') ? 'None' : 'Lax';
 }
 
 /**
  * Configure le cookie de session contenant le refresh token
  * - HttpOnly : non accessible via JavaScript (protection XSS)
- * - Secure + SameSite=None en production (cross-origin workers.dev → frontend)
- * - SameSite=Lax en local (même origine)
+ * - Secure en production, SameSite selon le domaine (cf. sameSitePolicy)
+ * - TOUJOURS host-only (aucun attribut Domain) : seule l'API lit ce cookie. Un
+ *   Domain=.race-up.net l'enverrait aussi au site et a tous les sous-domaines.
  */
 export function setSessionCookie(
   c: Context,
@@ -50,15 +46,13 @@ export function setSessionCookie(
   env: { ENVIRONMENT?: string }
 ): void {
   const prod = isProduction(env, c);
-  const domain = getCookieDomain(c);
 
   setCookie(c, 'raceup_session', refreshToken, {
     httpOnly: true,
     secure: prod,
-    sameSite: prod ? 'None' : 'Lax',
+    sameSite: sameSitePolicy(c, prod),
     maxAge: SESSION_COOKIE_MAX_AGE,
     path: '/',
-    ...(domain && { domain }),
   });
 }
 
@@ -73,12 +67,10 @@ export function getSessionCookie(c: Context): string | undefined {
  * Supprime le cookie de session (logout)
  */
 export function clearSessionCookie(c: Context, env: { ENVIRONMENT?: string }): void {
-  const secure = isProduction(env, c);
-  
-  const domain = getCookieDomain(c);
-
+  const prod = isProduction(env, c);
   deleteCookie(c, 'raceup_session', {
     path: '/',
-    ...(domain && { domain }),
+    secure: prod,
+    sameSite: sameSitePolicy(c, prod),
   });
 }

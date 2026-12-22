@@ -17,7 +17,7 @@ import * as projectEmails from '../emails/projects';
 // Aucune de ces fonctions ne leve d'exception : un email rate ne doit jamais annuler
 // un paiement encaisse ni une inscription reussie.
 
-const DEFAULT_DASHBOARD = 'https://raceup-backend-api.jacqueslucas-m2101.workers.dev/dashboard';
+const DEFAULT_DASHBOARD = 'https://api.race-up.net/dashboard';
 
 function siteUrl(env: Bindings): string {
   return (env.SITE_URL || 'https://race-up.net').replace(/\/+$/, '');

@@ -19,7 +19,7 @@ import Stripe from 'stripe';
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-const API_URL = 'https://raceup-backend-api.jacqueslucas-m2101.workers.dev';
+const API_URL = 'https://api.race-up.net';
 const WEBHOOK_URL = `${API_URL}/api/payments/webhook`;
 const WEBHOOK_EVENTS = [
   'checkout.session.completed',
