@@ -11,6 +11,7 @@
     "db:seed:local": "node scripts/seed-local-admin.mjs",
     "db:setup:local": "npm run db:init:local && npm run db:migrate:local && npm run db:seed:local",
     "stripe:setup": "node scripts/stripe-setup.mjs",
+    "test": "node scripts/test-api.mjs",
     "emails:preview": "esbuild scripts/preview-emails.ts --bundle --platform=node --format=esm --outfile=.wrangler/tmp/preview-emails.mjs --log-level=warning && node .wrangler/tmp/preview-emails.mjs"
   },
   "dependencies": {
