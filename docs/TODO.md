@@ -2,12 +2,15 @@
 
 ## En cours
 
-- [ ] Redeployer l'API apres le module emails (`npm run deploy`). Le code et la migration 010
-      sont prets, et les secrets `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET` et
-      `STRIPE_WEBHOOK_SECRET` sont deja poses sur le Worker.
+- [ ] **Deployer l'API** (`npm run deploy`, wrangler connecte) : module emails + audit de securite de
+      decembre 2026. Migrations 010 a 012 deja appliquees en production ; secrets `RESEND_API_KEY`,
+      `RESEND_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET` et `TURNSTILE_SECRET_KEY` deja poses sur le Worker.
+      Ensuite seulement, pousser le front : son push sur `main` le deploie, et il appelle `api.race-up.net`.
+- [ ] Relier le build automatique Cloudflare (Workers Builds) du Worker a ce depot : il pointe vers un
+      ancien depot et ne se declenche donc jamais (decision de Lucas).
 
   Note : l'infrastructure est deja en production (Workers `raceup` + `raceup-backend-api`,
-  base D1 `RaceUp-User-Data` migree jusqu'a 010, buckets R2). L'ancienne liste de mise en
+  base D1 `RaceUp-User-Data` migree jusqu'a 012, buckets R2). L'ancienne liste de mise en
   place initiale de cette section etait obsolete.
 
 ## Priorite haute

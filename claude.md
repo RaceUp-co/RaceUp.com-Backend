@@ -472,7 +472,7 @@ R2: binding=R2, bucket=raceup-project-files
 vars: ENVIRONMENT=production, ACCESS_TOKEN_EXPIRY=900, REFRESH_TOKEN_EXPIRY=604800,
       POLICY_VERSION=v1.0.0, GOOGLE_CLIENT_ID, APPLE_CLIENT_ID,
       SITE_URL=https://race-up.net, STRIPE_INVOICE_CREATION=true
-secrets: JWT_SECRET, CONSENT_SALT (hash IP RGPD), STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET (optionnels) — via wrangler secret put
+secrets: JWT_SECRET, CONSENT_SALT (hash IP RGPD), STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET (optionnels), RESEND_API_KEY + RESEND_WEBHOOK_SECRET, TURNSTILE_SECRET_KEY (posé le 2026-12-22 : widget Turnstile « race-up.net », mode managed ; sa clé de site publique est dans le .env.production du front) — via wrangler secret put
 ratelimits: AUTH_RATE_LIMITER (10/60s), FORMS_RATE_LIMITER (5/60s), API_RATE_LIMITER (120/60s) — bindings Workers Rate Limiting
 vars anti-robot: TURNSTILE_MODE=enforce (off|monitor|enforce ; sans secret TURNSTILE_SECRET_KEY = off, donc aucun blocage en local) ; GOOGLE_CLIENT_ID = client public du front (vide = Google refusé)
 triggers: crons = ["17 * * * *"] → scheduled() : veille de sécurité CHAQUE heure + rétention à 03 h UTC seulement (test : npm test, ou wrangler dev puis GET /cdn-cgi/local/scheduled?cron=17+*+*+*+*&time=<ms>)
@@ -484,7 +484,7 @@ triggers: crons = ["17 * * * *"] → scheduled() : veille de sécurité CHAQUE h
 ```bash
 npm run dev               # wrangler dev (localhost:8787)
 npm test                  # tests d'API sur une base locale ISOLÉE (.wrangler/test-state), Turnstile de test, aucun email
-npm run deploy            # wrangler deploy
+npm run deploy            # wrangler deploy — SEUL moyen de déployer l'API (le build automatique Cloudflare du Worker n'est pas relié à ce dépôt : ne pas le lancer)
 npm run db:setup:local    # init + migrations + seed admin (BDD locale)
 npm run db:migrate:local  # applique les migrations 002→012 en local
 npm run stripe:setup      # active Stripe : webhook + secrets STRIPE_* (clé demandée, saisie masquée)
