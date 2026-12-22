@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { AppType, Bindings } from '../types';
+import { logSecurityEvent } from './security';
 
 // Protections anti-abus des endpoints publics (inscription, support, devis) : ces
 // formulaires ne coutent rien a l'attaquant mais declenchent des ecritures D1 et des
@@ -103,30 +104,48 @@ async function verifyTurnstileToken(env: Bindings, token: string, ip: string): P
   }
 }
 
+// Pannes cote Cloudflare ou configuration (secret) : ce n'est pas le visiteur qui echoue.
+// On laisse passer plutot que de bloquer TOUTES les inscriptions (les autres protections
+// restent actives : champ piege, quotas, domaines jetables) et on le signale dans les logs.
+const TURNSTILE_INFRA_ERRORS = /^(network-error|http-5\d\d|internal-error|invalid-input-secret|missing-input-secret)$/;
+
 /**
  * Verification anti-robot selon TURNSTILE_MODE :
- *  - off     : rien (widget pas encore deploye cote front)
- *  - monitor : verifie le jeton s'il est fourni, journalise un echec, ne bloque jamais
+ *  - off     : rien (pas de secret, ou widget absent cote front)
+ *  - monitor : verifie le jeton s'il est fourni, journalise les echecs, ne bloque jamais
  *  - enforce : jeton obligatoire et valide, sinon 403 BOT_CHECK_FAILED
+ * Chaque echec est journalise (security_events.bot_blocked, details "turnstile:<codes>") :
+ * alimente la veille de securite et permet de juger le mode monitor avant enforce.
  * Retourne une Response a renvoyer telle quelle si la requete doit etre refusee.
  */
 export async function checkHuman(
   c: Context<AppType>,
   token: string | undefined,
-  ip: string
+  ip: string,
+  scope: string
 ): Promise<Response | null> {
   const mode = turnstileMode(c.env);
   if (mode === 'off') return null;
 
   if (!token) {
-    if (mode === 'monitor') return null;
-    return botCheckFailed(c);
+    await logSecurityEvent(c.env.DB, { event_type: 'bot_blocked', ip, details: `${scope} turnstile:missing-token (${mode})` });
+    return mode === 'enforce' ? botCheckFailed(c) : null;
   }
 
   const result = await verifyTurnstileToken(c.env, token, ip);
   if (result.success) return null;
 
-  console.warn('Turnstile failed', JSON.stringify(result['error-codes'] ?? []));
+  const codes = result['error-codes'] ?? [];
+  if (codes.some((code) => TURNSTILE_INFRA_ERRORS.test(code))) {
+    console.error('Turnstile indisponible ou mal configure : requete acceptee', JSON.stringify(codes));
+    return null;
+  }
+
+  await logSecurityEvent(c.env.DB, {
+    event_type: 'bot_blocked',
+    ip,
+    details: `${scope} turnstile:${codes.join(',').slice(0, 120) || 'invalid'} (${mode})`,
+  });
   return mode === 'enforce' ? botCheckFailed(c) : null;
 }
 

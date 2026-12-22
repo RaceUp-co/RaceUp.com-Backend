@@ -128,7 +128,7 @@ auth.post('/register', rateLimit('AUTH_RATE_LIMITER', 'register'), zValidator('j
     return c.json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Requête invalide.' } }, 400);
   }
 
-  const botCheck = await checkHuman(c, turnstile_token, ip);
+  const botCheck = await checkHuman(c, turnstile_token, ip, 'register');
   if (botCheck) return botCheck;
 
   // Adresses jetables / reservees (example.com, yopmail...) : pas de compte fantome

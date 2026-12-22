@@ -32,7 +32,7 @@ support.post('/', rateLimit('FORMS_RATE_LIMITER', 'support'), zValidator('json',
     return c.json({ success: true, data: { ticket_id: crypto.randomUUID(), message: SUCCESS_MESSAGE } }, 201);
   }
 
-  const botCheck = await checkHuman(c, turnstile_token, ip);
+  const botCheck = await checkHuman(c, turnstile_token, ip, 'support');
   if (botCheck) return botCheck;
 
   if (isBlockedEmailDomain(email)) return blockedEmailResponse(c);

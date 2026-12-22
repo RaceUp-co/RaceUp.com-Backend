@@ -64,11 +64,12 @@ REFRESH_TOKEN_EXPIRY = "604800"
 GOOGLE_CLIENT_ID = "932052636841-s1rt35kjjo3t6eke229k73rt7n5m2kj7.apps.googleusercontent.com"
 APPLE_CLIENT_ID = ""
 POLICY_VERSION = "v1.0.0"
-# Cloudflare Turnstile (anti-robots inscription + formulaires publics) :
-#   off     = aucune verification (defaut tant que le widget n'est pas deploye cote front)
+# Cloudflare Turnstile (anti-robots inscription + support + demande de devis) :
+#   off     = aucune verification
 #   monitor = verifie si un jeton est fourni, journalise les echecs, ne bloque pas
-#   enforce = jeton obligatoire et valide (secret TURNSTILE_SECRET_KEY requis)
-TURNSTILE_MODE = "off"
+#   enforce = jeton obligatoire et valide (secret TURNSTILE_SECRET_KEY requis ; sans lui,
+#             le mode retombe sur off). Widget "race-up.net" (mode managed) cote front.
+TURNSTILE_MODE = "enforce"
 # Paiements Stripe (secrets STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET via `wrangler secret put`)
 SITE_URL = "https://race-up.net"
 STRIPE_INVOICE_CREATION = "true"
