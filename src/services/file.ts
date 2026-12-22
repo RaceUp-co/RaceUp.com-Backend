@@ -1,5 +1,28 @@
 import type { ProjectFileRecord } from '../types';
 
+/**
+ * Supprime de R2 tous les fichiers des projets d'un utilisateur (suppression de compte,
+ * par lui-meme ou par un admin). A appeler AVANT le DELETE en base : apres, les cles R2
+ * ne sont plus retrouvables (cascade) et les fichiers resteraient orphelins (RGPD).
+ * Best-effort : un echec R2 ne bloque pas la suppression du compte.
+ */
+export async function deleteUserProjectFiles(db: D1Database, r2: R2Bucket, userId: string): Promise<number> {
+  const rows = await db
+    .prepare('SELECT r2_key FROM project_files WHERE project_id IN (SELECT id FROM projects WHERE user_id = ?)')
+    .bind(userId)
+    .all<{ r2_key: string }>();
+  const keys = (rows.results ?? []).map((r) => String(r.r2_key)).filter(Boolean);
+  // R2 accepte jusqu'a 1000 cles par appel
+  for (let i = 0; i < keys.length; i += 1000) {
+    try {
+      await r2.delete(keys.slice(i, i + 1000));
+    } catch (err) {
+      console.error('R2 cleanup failed', err);
+    }
+  }
+  return keys.length;
+}
+
 // Récupérer les fichiers d'un projet
 export async function getFilesByProjectId(
   db: D1Database,

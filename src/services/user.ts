@@ -84,7 +84,27 @@ export async function findOrCreateOAuthUser(
   authProvider: string
 ): Promise<User> {
   const existing = await getUserByEmail(db, email);
-  if (existing) return existing;
+  if (existing) {
+    // Comptes staff : aucune modification ici, la route refuse la connexion OAuth
+    // (un compte admin se connecte uniquement par mot de passe).
+    if (existing.role !== 'user') return existing;
+
+    // Anti pre-detournement de compte : un compte cree par email/mot de passe mais JAMAIS
+    // confirme a pu etre ouvert par un tiers avec l'adresse de la victime (il connait donc
+    // le mot de passe). Google/Apple viennent de prouver que la personne qui se connecte
+    // possede l'adresse : on invalide ce mot de passe et ses sessions avant de rattacher.
+    if (!existing.email_verified_at) {
+      const now = new Date().toISOString();
+      await db.batch([
+        db
+          .prepare("UPDATE users SET password_hash = '', email_verified_at = ?, updated_at = ? WHERE id = ?")
+          .bind(now, now, existing.id),
+        db.prepare('DELETE FROM refresh_tokens WHERE user_id = ?').bind(existing.id),
+      ]);
+      return { ...existing, password_hash: '', email_verified_at: now, updated_at: now };
+    }
+    return existing;
+  }
 
   // Génère un username unique à partir de l'email
   const emailPrefix = email
@@ -166,14 +186,30 @@ export async function getRefreshToken(
   db: D1Database,
   tokenHash: string
 ): Promise<RefreshToken | null> {
+  // expires_at est stocke en ISO 8601 : on compare a une date ISO (et non a datetime('now'),
+  // dont le format 'AAAA-MM-JJ HH:MM:SS' prolongeait la validite jusqu'a la fin du jour).
   const result = await db
     .prepare(
-      "SELECT id, user_id, token_hash, expires_at, created_at FROM refresh_tokens WHERE token_hash = ? AND expires_at > datetime('now')"
+      'SELECT id, user_id, token_hash, expires_at, created_at FROM refresh_tokens WHERE token_hash = ? AND expires_at > ?'
     )
-    .bind(tokenHash)
+    .bind(tokenHash, new Date().toISOString())
     .first<RefreshToken>();
 
   return result ?? null;
+}
+
+/**
+ * Rotation atomique d'un refresh token : suppression ET lecture en une seule requete.
+ * Deux requetes concurrentes avec le meme jeton (rejeu d'un jeton vole, double onglet)
+ * ne peuvent plus obtenir chacune une nouvelle session : une seule gagne.
+ * Retourne l'id de l'utilisateur, ou null si le jeton est inconnu ou expire.
+ */
+export async function consumeRefreshToken(db: D1Database, tokenHash: string): Promise<string | null> {
+  const row = await db
+    .prepare('DELETE FROM refresh_tokens WHERE token_hash = ? AND expires_at > ? RETURNING user_id')
+    .bind(tokenHash, new Date().toISOString())
+    .first<{ user_id: string }>();
+  return row?.user_id ?? null;
 }
 
 export async function deleteRefreshToken(
@@ -201,10 +237,8 @@ export async function cleanExpiredTokens(
   userId: string
 ): Promise<void> {
   await db
-    .prepare(
-      "DELETE FROM refresh_tokens WHERE user_id = ? AND expires_at <= datetime('now')"
-    )
-    .bind(userId)
+    .prepare('DELETE FROM refresh_tokens WHERE user_id = ? AND expires_at <= ?')
+    .bind(userId, new Date().toISOString())
     .run();
 }
 

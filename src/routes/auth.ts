@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { validationHook } from '../validators/hook';
 import type { AppType } from '../types';
 import {
   registerSchema,
@@ -33,8 +34,7 @@ import {
   updateUserProfile,
   updateUserPassword,
   saveRefreshToken,
-  getRefreshToken,
-  deleteRefreshToken,
+  consumeRefreshToken,
   deleteUserRefreshTokens,
   cleanExpiredTokens,
   findOrCreateOAuthUser,
@@ -70,6 +70,22 @@ import {
 } from '../services/notify';
 import { background } from '../utils/background';
 import { getClientIP } from '../utils/hash';
+import { deleteUserProjectFiles } from '../services/file';
+import {
+  blockedEmailResponse,
+  checkHuman,
+  countSecurityEventsByIp,
+  isBlockedEmailDomain,
+  isHoneypotFilled,
+} from '../services/abuse';
+
+// Plafond d'inscriptions par IP sur 24 h (en plus du limiteur 10/min) : un script ne peut
+// pas fabriquer des dizaines de comptes depuis la meme connexion.
+const MAX_REGISTRATIONS_PER_IP_PER_DAY = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Refresh token opaque : 64 octets en hexadecimal (services/token.ts)
+const REFRESH_TOKEN_FORMAT = /^[0-9a-f]{128}$/;
 
 const auth = new Hono<AppType>();
 
@@ -101,8 +117,35 @@ async function generateTokensForUser(
 }
 
 // POST /register
-auth.post('/register', rateLimit('AUTH_RATE_LIMITER', 'register'), zValidator('json', registerSchema), async (c) => {
-  const { email, password, username, first_name, last_name, birth_date } = c.req.valid('json');
+auth.post('/register', rateLimit('AUTH_RATE_LIMITER', 'register'), zValidator('json', registerSchema, validationHook), async (c) => {
+  const { email, password, username, first_name, last_name, birth_date, website, turnstile_token } =
+    c.req.valid('json');
+  const ip = getClientIP(c.req.raw.headers);
+
+  // Champ piege rempli = robot : refus generique, sans indiquer la cause
+  if (isHoneypotFilled(website)) {
+    await logSecurityEvent(c.env.DB, { event_type: 'bot_blocked', ip, details: 'register honeypot' });
+    return c.json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Requête invalide.' } }, 400);
+  }
+
+  const botCheck = await checkHuman(c, turnstile_token, ip);
+  if (botCheck) return botCheck;
+
+  // Adresses jetables / reservees (example.com, yopmail...) : pas de compte fantome
+  if (isBlockedEmailDomain(email)) return blockedEmailResponse(c);
+
+  if ((await countSecurityEventsByIp(c.env.DB, 'register', ip, DAY_MS)) >= MAX_REGISTRATIONS_PER_IP_PER_DAY) {
+    return c.json(
+      {
+        success: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message: "Trop d'inscriptions depuis cette connexion. Réessayez demain ou contactez-nous.",
+        },
+      },
+      429
+    );
+  }
 
   const existingEmail = await getUserByEmail(c.env.DB, email);
   if (existingEmail) {
@@ -142,6 +185,9 @@ auth.post('/register', rateLimit('AUTH_RATE_LIMITER', 'register'), zValidator('j
     last_name,
     birth_date
   );
+
+  // await : l'evenement alimente le plafond par IP, il doit exister avant la requete suivante
+  await logSecurityEvent(c.env.DB, { event_type: 'register', user_id: user.id, ip });
 
   const { accessToken, refreshToken } = await generateTokensForUser(user, c.env);
 
@@ -185,7 +231,7 @@ auth.post('/register', rateLimit('AUTH_RATE_LIMITER', 'register'), zValidator('j
 });
 
 // POST /login
-auth.post('/login', rateLimit('AUTH_RATE_LIMITER', 'login'), zValidator('json', loginSchema), async (c) => {
+auth.post('/login', rateLimit('AUTH_RATE_LIMITER', 'login'), zValidator('json', loginSchema, validationHook), async (c) => {
   const { email, password } = c.req.valid('json');
 
   const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? null;
@@ -290,10 +336,10 @@ auth.post('/login', rateLimit('AUTH_RATE_LIMITER', 'login'), zValidator('json', 
 });
 
 // POST /google - Connexion/inscription via Google
-auth.post('/google', rateLimit('AUTH_RATE_LIMITER', 'oauth'), zValidator('json', googleAuthSchema), async (c) => {
+auth.post('/google', rateLimit('AUTH_RATE_LIMITER', 'oauth'), zValidator('json', googleAuthSchema, validationHook), async (c) => {
   const { access_token } = c.req.valid('json');
 
-  const googleUser = await verifyGoogleToken(access_token);
+  const googleUser = await verifyGoogleToken(access_token, c.env.GOOGLE_CLIENT_ID);
   if (!googleUser) {
     return c.json(
       {
@@ -314,6 +360,27 @@ auth.post('/google', rateLimit('AUTH_RATE_LIMITER', 'oauth'), zValidator('json',
     googleUser.family_name || '',
     'google'
   );
+
+  // Comptes staff (admin / super_admin) : connexion par mot de passe UNIQUEMENT. Un compte a
+  // privileges ne doit dependre ni d'un fournisseur tiers ni du rattachement par email.
+  if (user.role !== 'user') {
+    await logSecurityEvent(c.env.DB, {
+      event_type: 'oauth_refused',
+      user_id: user.id,
+      ip: getClientIP(c.req.raw.headers),
+      details: 'staff account (google)',
+    });
+    return c.json(
+      {
+        success: false,
+        error: {
+          code: 'PASSWORD_LOGIN_REQUIRED',
+          message: 'Pour ce compte, connectez-vous avec votre email et votre mot de passe.',
+        },
+      },
+      403
+    );
+  }
 
   const { accessToken, refreshToken } = await generateTokensForUser(user, c.env);
 
@@ -338,7 +405,7 @@ auth.post('/google', rateLimit('AUTH_RATE_LIMITER', 'oauth'), zValidator('json',
 });
 
 // POST /apple - Connexion/inscription via Apple
-auth.post('/apple', rateLimit('AUTH_RATE_LIMITER', 'oauth'), zValidator('json', appleAuthSchema), async (c) => {
+auth.post('/apple', rateLimit('AUTH_RATE_LIMITER', 'oauth'), zValidator('json', appleAuthSchema, validationHook), async (c) => {
   const { id_token, first_name, last_name } = c.req.valid('json');
 
   const applePayload = await verifyAppleToken(id_token, c.env.APPLE_CLIENT_ID);
@@ -363,6 +430,27 @@ auth.post('/apple', rateLimit('AUTH_RATE_LIMITER', 'oauth'), zValidator('json', 
     last_name || '',
     'apple'
   );
+
+  // Comptes staff (admin / super_admin) : connexion par mot de passe UNIQUEMENT. Un compte a
+  // privileges ne doit dependre ni d'un fournisseur tiers ni du rattachement par email.
+  if (user.role !== 'user') {
+    await logSecurityEvent(c.env.DB, {
+      event_type: 'oauth_refused',
+      user_id: user.id,
+      ip: getClientIP(c.req.raw.headers),
+      details: 'staff account (apple)',
+    });
+    return c.json(
+      {
+        success: false,
+        error: {
+          code: 'PASSWORD_LOGIN_REQUIRED',
+          message: 'Pour ce compte, connectez-vous avec votre email et votre mot de passe.',
+        },
+      },
+      403
+    );
+  }
 
   const { accessToken, refreshToken } = await generateTokensForUser(user, c.env);
 
@@ -423,13 +511,14 @@ auth.get('/me', authMiddleware, async (c) => {
 });
 
 // POST /refresh
-auth.post('/refresh', zValidator('json', refreshSchema), async (c) => {
+auth.post('/refresh', rateLimit('API_RATE_LIMITER', 'refresh'), zValidator('json', refreshSchema, validationHook), async (c) => {
   const { refresh_token } = c.req.valid('json');
 
   const tokenHash = await hashRefreshToken(refresh_token);
-  const storedToken = await getRefreshToken(c.env.DB, tokenHash);
+  // Rotation atomique : l'ancien jeton est consomme en une seule requete (anti-rejeu)
+  const userId = await consumeRefreshToken(c.env.DB, tokenHash);
 
-  if (!storedToken) {
+  if (!userId) {
     return c.json(
       {
         success: false,
@@ -442,9 +531,7 @@ auth.post('/refresh', zValidator('json', refreshSchema), async (c) => {
     );
   }
 
-  await deleteRefreshToken(c.env.DB, tokenHash);
-
-  const user = await getUserById(c.env.DB, storedToken.user_id);
+  const user = await getUserById(c.env.DB, userId);
   if (!user) {
     return c.json(
       {
@@ -481,10 +568,10 @@ auth.post('/refresh', zValidator('json', refreshSchema), async (c) => {
 });
 
 // POST /refresh-session - Rafraîchit la session depuis le cookie (pour persistance)
-auth.post('/refresh-session', async (c) => {
+auth.post('/refresh-session', rateLimit('API_RATE_LIMITER', 'refresh'), async (c) => {
   const sessionToken = getSessionCookie(c);
 
-  if (!sessionToken) {
+  if (!sessionToken || !REFRESH_TOKEN_FORMAT.test(sessionToken)) {
     return c.json(
       {
         success: false,
@@ -498,9 +585,9 @@ auth.post('/refresh-session', async (c) => {
   }
 
   const tokenHash = await hashRefreshToken(sessionToken);
-  const storedToken = await getRefreshToken(c.env.DB, tokenHash);
+  const userId = await consumeRefreshToken(c.env.DB, tokenHash);
 
-  if (!storedToken) {
+  if (!userId) {
     clearSessionCookie(c, c.env);
     return c.json(
       {
@@ -514,9 +601,7 @@ auth.post('/refresh-session', async (c) => {
     );
   }
 
-  await deleteRefreshToken(c.env.DB, tokenHash);
-
-  const user = await getUserById(c.env.DB, storedToken.user_id);
+  const user = await getUserById(c.env.DB, userId);
   if (!user) {
     clearSessionCookie(c, c.env);
     return c.json(
@@ -574,7 +659,7 @@ auth.delete(
   '/account',
   authMiddleware,
   rateLimit('AUTH_RATE_LIMITER', 'account-delete'),
-  zValidator('json', deleteAccountSchema),
+  zValidator('json', deleteAccountSchema, validationHook),
   async (c) => {
     const payload = c.get('jwtPayload');
     const { password } = c.req.valid('json');
@@ -614,6 +699,9 @@ auth.delete(
     // Capture avant suppression : apres le DELETE, l'adresse n'existe plus en base.
     const deleted = { email: user.email, first_name: user.first_name };
 
+    // RGPD : les fichiers des projets sont effaces de R2 AVANT la cascade SQL (apres, leurs
+    // cles ne sont plus retrouvables et ils resteraient stockes indefiniment).
+    await deleteUserProjectFiles(c.env.DB, c.env.R2, user.id);
     await deleteUser(c.env.DB, user.id);
     logSecurityEvent(c.env.DB, { event_type: 'account_deleted', user_id: user.id, ip, details: `email=${user.email} (self-delete)` });
 
@@ -643,7 +731,7 @@ auth.delete(
 auth.post(
   '/verify-email',
   rateLimit('AUTH_RATE_LIMITER', 'verify-email'),
-  zValidator('json', verifyEmailSchema),
+  zValidator('json', verifyEmailSchema, validationHook),
   async (c) => {
     const { token } = c.req.valid('json');
 
@@ -681,7 +769,7 @@ auth.post(
   '/verify-email/resend',
   authMiddleware,
   rateLimit('AUTH_RATE_LIMITER', 'verify-resend'),
-  zValidator('json', resendVerificationSchema),
+  zValidator('json', resendVerificationSchema, validationHook),
   async (c) => {
     const user = await getUserById(c.env.DB, c.get('jwtPayload').sub);
     if (!user) {
@@ -728,7 +816,7 @@ auth.post(
 auth.post(
   '/forgot-password',
   rateLimit('AUTH_RATE_LIMITER', 'forgot-password'),
-  zValidator('json', forgotPasswordSchema),
+  zValidator('json', forgotPasswordSchema, validationHook),
   async (c) => {
     const { email, lang } = c.req.valid('json');
     const generic = {
@@ -764,7 +852,7 @@ auth.post(
 auth.post(
   '/reset-password',
   rateLimit('AUTH_RATE_LIMITER', 'reset-password'),
-  zValidator('json', resetPasswordSchema),
+  zValidator('json', resetPasswordSchema, validationHook),
   async (c) => {
     const { token, password } = c.req.valid('json');
 
@@ -819,7 +907,7 @@ auth.post(
 // ============================================================================
 
 // PATCH /me — mise a jour du profil
-auth.patch('/me', authMiddleware, zValidator('json', updateProfileSchema), async (c) => {
+auth.patch('/me', authMiddleware, zValidator('json', updateProfileSchema, validationHook), async (c) => {
   const user = await getUserById(c.env.DB, c.get('jwtPayload').sub);
   if (!user) {
     return c.json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'Utilisateur introuvable.' } }, 404);
@@ -865,7 +953,7 @@ auth.post(
   '/change-password',
   authMiddleware,
   rateLimit('AUTH_RATE_LIMITER', 'change-password'),
-  zValidator('json', changePasswordSchema),
+  zValidator('json', changePasswordSchema, validationHook),
   async (c) => {
     const { current_password, new_password } = c.req.valid('json');
 
@@ -928,7 +1016,7 @@ auth.post(
   '/change-email',
   authMiddleware,
   rateLimit('AUTH_RATE_LIMITER', 'change-email'),
-  zValidator('json', changeEmailSchema),
+  zValidator('json', changeEmailSchema, validationHook),
   async (c) => {
     const { new_email, password, lang } = c.req.valid('json');
 
@@ -985,7 +1073,7 @@ auth.post(
 auth.post(
   '/change-email/confirm',
   rateLimit('AUTH_RATE_LIMITER', 'confirm-email-change'),
-  zValidator('json', confirmEmailChangeSchema),
+  zValidator('json', confirmEmailChangeSchema, validationHook),
   async (c) => {
     const { token } = c.req.valid('json');
 
