@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { validationHook } from '../validators/hook';
 import { z } from 'zod';
 import type { AppType } from '../types';
 import { authMiddleware } from '../middleware/auth';
+import { rateLimit } from '../middleware/rate-limit';
 import { getUserById } from '../services/user';
 import {
   createProject,
@@ -75,17 +77,35 @@ projects.get('/', async (c) => {
   return c.json({ success: true, data: { projects: list } });
 });
 
-// POST /api/projects — Créer un projet (par l'utilisateur lui-même)
+// POST /api/projects — Créer un projet : RESERVE AU STAFF.
+// Un client n'ouvre jamais un projet gratuitement : son projet nait soit du paiement de
+// l'acompte (webhook Stripe -> fulfillOrder), soit d'une demande de devis traitee par
+// RaceUp (dashboard / POST /api/admin/projects). Avant 2026-12, n'importe quel compte (meme
+// non verifie) pouvait enchainer les creations de projets sans payer.
 const createProjectSchema = z.object({
-  service_type: z.string().min(1),
-  tier: z.string().optional(),
-  name: z.string().min(1).max(200),
+  service_type: z.string().min(1).max(64).regex(/^[a-z0-9_-]+$/),
+  tier: z.string().max(64).optional(),
+  name: z.string().trim().min(1).max(200),
 });
 
-projects.post('/', zValidator('json', createProjectSchema), async (c) => {
+projects.post('/', zValidator('json', createProjectSchema, validationHook), async (c) => {
   const payload = c.get('jwtPayload');
   const user = await getUserById(c.env.DB, payload.sub);
   if (!user) return c.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Utilisateur introuvable.' } }, 401);
+
+  if (!isStaff(user.role)) {
+    return c.json(
+      {
+        success: false,
+        error: {
+          code: 'PROJECT_CREATION_RESTRICTED',
+          message:
+            "Un projet démarre au paiement de l'acompte depuis le configurateur, ou sur devis : contactez-nous.",
+        },
+      },
+      403
+    );
+  }
 
   const data = c.req.valid('json');
   const project = await createProject(c.env.DB, {
@@ -113,9 +133,9 @@ projects.get('/:id', async (c) => {
 });
 
 // PATCH /api/projects/:id — Renommer un projet
-const renameSchema = z.object({ name: z.string().min(1).max(200) });
+const renameSchema = z.object({ name: z.string().trim().min(1).max(200) });
 
-projects.patch('/:id', zValidator('json', renameSchema), async (c) => {
+projects.patch('/:id', zValidator('json', renameSchema, validationHook), async (c) => {
   const payload = c.get('jwtPayload');
   const user = await getUserById(c.env.DB, payload.sub);
   if (!user) return c.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Utilisateur introuvable.' } }, 401);
@@ -164,7 +184,8 @@ const createTicketSchema = z.object({
   message: z.string().min(1).max(5000),
 });
 
-projects.post('/:id/tickets', zValidator('json', createTicketSchema), async (c) => {
+// Chaque ticket / message declenche un email : limite par IP (5 / minute)
+projects.post('/:id/tickets', rateLimit('FORMS_RATE_LIMITER', 'ticket'), zValidator('json', createTicketSchema, validationHook), async (c) => {
   const payload = c.get('jwtPayload');
   const user = await getUserById(c.env.DB, payload.sub);
   if (!user) return c.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Utilisateur introuvable.' } }, 401);
@@ -228,7 +249,7 @@ const updateTicketStatusSchema = z.object({
   status: z.enum(['open', 'resolved']),
 });
 
-projects.patch('/:id/tickets/:ticketId', zValidator('json', updateTicketStatusSchema), async (c) => {
+projects.patch('/:id/tickets/:ticketId', zValidator('json', updateTicketStatusSchema, validationHook), async (c) => {
   const payload = c.get('jwtPayload');
   const user = await getUserById(c.env.DB, payload.sub);
   if (!user) return c.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Utilisateur introuvable.' } }, 401);
@@ -251,7 +272,7 @@ const addMessageSchema = z.object({
   content: z.string().min(1).max(5000),
 });
 
-projects.post('/:id/tickets/:ticketId/messages', zValidator('json', addMessageSchema), async (c) => {
+projects.post('/:id/tickets/:ticketId/messages', rateLimit('FORMS_RATE_LIMITER', 'ticket'), zValidator('json', addMessageSchema, validationHook), async (c) => {
   const payload = c.get('jwtPayload');
   const user = await getUserById(c.env.DB, payload.sub);
   if (!user) return c.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Utilisateur introuvable.' } }, 401);
@@ -336,15 +357,35 @@ projects.get('/:id/files', async (c) => {
 });
 
 // POST /api/projects/:id/files — Upload un fichier (multipart/form-data)
-projects.post('/:id/files', async (c) => {
+// Extension stockee dans la cle R2 : alphanumerique courte uniquement (le nom d'origine,
+// lui, est conserve tel quel en base pour l'affichage et le telechargement).
+function safeExtension(filename: string): string {
+  const ext = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : '';
+  return /^[a-z0-9]{1,10}$/.test(ext) ? ext : 'bin';
+}
+
+// Nom d'origine borne et sans caracteres de controle (metadonnees R2 limitees a 2 Ko)
+function safeOriginalName(filename: string): string {
+  const cleaned = filename.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return (cleaned || 'fichier').slice(0, 200);
+}
+
+projects.post('/:id/files', rateLimit('API_RATE_LIMITER', 'upload'), async (c) => {
   const payload = c.get('jwtPayload');
   const user = await getUserById(c.env.DB, payload.sub);
   if (!user) return c.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Utilisateur introuvable.' } }, 401);
 
-  const { error, project } = await assertProjectAccess(c.env.DB, c.req.param('id'), user.id, user.role);
+  const { error, project } = await assertProjectAccess(c.env.DB, c.req.param('id') ?? '', user.id, user.role);
   if (error || !project) return c.json({ success: false, error: { code: error ?? 'NOT_FOUND', message: 'Projet introuvable ou accès interdit.' } }, error === 'FORBIDDEN' ? 403 : 404);
 
   const isAdmin = user.role === 'admin' || user.role === 'super_admin';
+
+  // Refus AVANT de lire le corps : un client ne fait pas charger 100 Mo en memoire
+  // pour se voir refuser un fichier de plus de 25 Mo.
+  const declaredSize = Number(c.req.header('content-length') ?? 0);
+  if (!isAdmin && declaredSize > MAX_FILE_SIZE + 1024 * 1024) {
+    return c.json({ success: false, error: { code: 'FILE_TOO_LARGE', message: 'Le fichier dépasse 25 Mo.' } }, 400);
+  }
 
   // Parser le formulaire multipart
   const formData = await c.req.formData();
@@ -368,12 +409,13 @@ projects.post('/:id/files', async (c) => {
   }
 
   // Upload vers R2
-  const ext = file.name.split('.').pop() || 'bin';
-  const r2Key = `projects/${project.id}/${crypto.randomUUID()}.${ext}`;
+  const originalName = safeOriginalName(file.name);
+  const r2Key = `projects/${project.id}/${crypto.randomUUID()}.${safeExtension(originalName)}`;
+  const contentType = file.type || 'application/octet-stream';
 
   await c.env.R2.put(r2Key, file.stream(), {
-    httpMetadata: { contentType: file.type },
-    customMetadata: { originalName: file.name },
+    httpMetadata: { contentType },
+    customMetadata: { originalName },
   });
 
   // Enregistrer en D1
@@ -381,9 +423,9 @@ projects.post('/:id/files', async (c) => {
     project_id: project.id,
     uploaded_by: user.id,
     filename: r2Key.split('/').pop()!,
-    original_filename: file.name,
+    original_filename: originalName,
     file_size: file.size,
-    mime_type: file.type,
+    mime_type: contentType,
     r2_key: r2Key,
   });
 

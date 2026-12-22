@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { validationHook } from '../validators/hook';
 import type { AppType } from '../types';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware, superAdminMiddleware } from '../middleware/admin';
@@ -34,12 +35,13 @@ import {
   exportConsentsCsv,
 } from '../services/consent';
 import { consentFiltersSchema } from '../validators/consent';
-import { adminPurchasesQuerySchema, validationHook } from '../validators/payments';
+import { adminPurchasesQuerySchema } from '../validators/payments';
 import { listOrdersAdmin, toPublicOrder } from '../services/order';
 import { notifyProjectCompleted, notifyProjectCreated, notifySupportClosed } from '../services/notify';
 import { adminDeleteReview, getAllReviews, setReviewVisibility, getReviewById, toPublicReview } from '../services/review';
 import { reviewVisibilitySchema } from '../validators/reviews';
 import { background } from '../utils/background';
+import { deleteUserProjectFiles } from '../services/file';
 
 const admin = new Hono<AppType>();
 
@@ -190,7 +192,7 @@ admin.patch(
   '/users/:id/role',
   authMiddleware,
   superAdminMiddleware,
-  zValidator('json', updateUserRoleSchema),
+  zValidator('json', updateUserRoleSchema, validationHook),
   async (c) => {
     const userId = c.req.param('id');
     const { role } = c.req.valid('json');
@@ -327,24 +329,44 @@ admin.patch('/projects/:id', async (c) => {
     return c.json({ success: false, error: { code: 'NOT_FOUND', message: 'Projet introuvable.' } }, 404);
   }
 
-  const body = await c.req.json();
+  // JSON malforme -> 400 (et non une 500 "erreur serveur")
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Corps JSON invalide.' } }, 400);
+  }
   const fields: string[] = [];
   const values: unknown[] = [];
 
+  // Chaque transformation borne sa valeur ; une exception = 400 INVALID_INPUT
+  const boundedText = (max: number, required = false) => (v: unknown) => {
+    const s = String(v ?? '').trim();
+    if ((required && !s) || s.length > max) throw new Error('Invalid text');
+    return s;
+  };
   const allowedFields: Record<string, (v: unknown) => unknown> = {
-    name: (v) => String(v),
-    description: (v) => String(v),
-    service_type: (v) => String(v),
-    tier: (v) => v ? String(v) : null,
+    name: boundedText(200, true),
+    description: boundedText(5000),
+    service_type: boundedText(64, true),
+    tier: (v) => (v ? boundedText(64)(v) : null),
     status: (v) => {
       const s = String(v);
       if (!['in_progress', 'completed', 'paused'].includes(s)) throw new Error('Invalid status');
       return s;
     },
-    progress: (v) => Math.min(100, Math.max(0, Number(v))),
-    start_date: (v) => v ? String(v) : null,
-    end_date: (v) => v ? String(v) : null,
-    deliverables_url: (v) => v ? String(v) : null,
+    progress: (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new Error('Invalid progress');
+      return Math.min(100, Math.max(0, Math.round(n)));
+    },
+    start_date: (v) => (v ? boundedText(30)(v) : null),
+    end_date: (v) => (v ? boundedText(30)(v) : null),
+    // Lien de livrables : http(s) uniquement (jamais de javascript: affichable au client)
+    deliverables_url: (v) => {
+      if (!v) return null;
+      const s = String(v).trim();
+      if (s.length > 500 || !/^https?:\/\/\S+$/i.test(s)) throw new Error('Invalid URL');
+      return s;
+    },
     is_archived: (v) => Number(v) ? 1 : 0,
   };
 
@@ -404,14 +426,8 @@ admin.delete('/users/:id', async (c) => {
     return c.json({ success: false, error: { code: 'FORBIDDEN', message: 'Impossible de supprimer un super-administrateur.' } }, 403);
   }
 
-  // Delete R2 files
-  const files = await c.env.DB.prepare(
-    'SELECT r2_key FROM project_files WHERE project_id IN (SELECT id FROM projects WHERE user_id = ?)'
-  ).bind(userId).all();
-
-  for (const file of (files?.results ?? [])) {
-    try { await c.env.R2.delete(String(file.r2_key)); } catch (_) { /* best-effort */ }
-  }
+  // Delete R2 files (avant la cascade SQL qui efface les cles)
+  await deleteUserProjectFiles(c.env.DB, c.env.R2, userId);
 
   logSecurityEvent(c.env.DB, {
     event_type: 'admin_user_deleted',
@@ -428,7 +444,7 @@ admin.delete('/users/:id', async (c) => {
 // POST /projects — Créer un projet pour un utilisateur
 admin.post(
   '/projects',
-  zValidator('json', createProjectSchema),
+  zValidator('json', createProjectSchema, validationHook),
   async (c) => {
     const data = c.req.valid('json');
 
@@ -508,7 +524,7 @@ admin.get('/support-tickets/:id', async (c) => {
 });
 
 // PATCH /support-tickets/:id — Fermer un ticket
-admin.patch('/support-tickets/:id', zValidator('json', closeSupportTicketSchema), async (c) => {
+admin.patch('/support-tickets/:id', zValidator('json', closeSupportTicketSchema, validationHook), async (c) => {
   const ticketId = c.req.param('id');
 
   // Lu AVANT la cloture : on a besoin de l'email et du nom du demandeur pour l'avertir.
@@ -546,7 +562,7 @@ async function db(database: D1Database, query: string, bindings: unknown[]) {
 /**
  * GET /api/admin/consents — Liste paginee des consentements (filtres)
  */
-admin.get('/consents', zValidator('query', consentFiltersSchema), async (c) => {
+admin.get('/consents', zValidator('query', consentFiltersSchema, validationHook), async (c) => {
   const filters = c.req.valid('query');
   const result = await listConsents(c.env.DB, filters);
   return c.json({ success: true, data: result });
@@ -564,7 +580,7 @@ admin.get('/consents/stats', async (c) => {
 /**
  * GET /api/admin/consents/export?format=csv&...
  */
-admin.get('/consents/export', zValidator('query', consentFiltersSchema), async (c) => {
+admin.get('/consents/export', zValidator('query', consentFiltersSchema, validationHook), async (c) => {
   const filters = c.req.valid('query');
   const gen = exportConsentsCsv(c.env.DB, filters);
   const stream = new ReadableStream({
@@ -621,7 +637,7 @@ admin.get('/reviews', async (c) => {
 });
 
 // PATCH /reviews/:id/visibility — publier ou retirer un avis du carrousel public
-admin.patch('/reviews/:id/visibility', zValidator('json', reviewVisibilitySchema), async (c) => {
+admin.patch('/reviews/:id/visibility', zValidator('json', reviewVisibilitySchema, validationHook), async (c) => {
   const reviewId = c.req.param('id');
   const { is_visible } = c.req.valid('json');
 
