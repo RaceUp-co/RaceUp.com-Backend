@@ -20,5 +20,5 @@ export const updateUserRoleSchema = z.object({
 export const pageViewSchema = z.object({
   // Chemin relatif du site uniquement (pas d'URL absolue ni de caracteres de controle)
   path: z.string().min(1).max(500).regex(/^\/[^\s\x00-\x1f]*$/),
-  referrer: z.string().max(500).optional(),
+  referrer: z.string().max(4000).transform((r) => r.slice(0, 500)).optional(), // tronque, jamais rejete
 });

@@ -11,7 +11,9 @@ export const consentInputSchema = z.object({
   categories: consentCategoriesSchema,
   policy_version: z.string().regex(/^v\d+\.\d+\.\d+$/),
   consent_method: z.enum(['accept_all', 'reject_all', 'custom', 'banner_dismiss']),
-  source_url: z.string().max(500).url().optional(),
+  // window.location.href : les parametres UTM/gclid peuvent depasser 500 caracteres -> tronque
+  // (jamais rejete : un refus ferait perdre la preuve RGPD du consentement)
+  source_url: z.string().max(4000).url().transform((u) => u.slice(0, 500)).optional(),
 });
 
 export const withdrawInputSchema = z.object({
