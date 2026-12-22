@@ -25,13 +25,34 @@ name = "FORMS_RATE_LIMITER"
 namespace_id = "1002"
 simple = { limit = 5, period = 60 }
 
+# Endpoints publics a fort volume (refresh de session, pages vues, consentement, statut
+# de paiement, messages de tickets) : 120 / minute — coupe les rafales de robots sans
+# gener un humain, meme derriere une IP partagee.
+[[ratelimits]]
+name = "API_RATE_LIMITER"
+namespace_id = "1003"
+simple = { limit = 120, period = 60 }
+
+# Taches planifiees (src/services/retention.ts) : purge quotidienne des journaux et des
+# jetons expires — garde D1 petite et rapide (scalabilite + minimisation RGPD).
+[triggers]
+crons = ["17 3 * * *"]
+
 [vars]
 ENVIRONMENT = "production"
 ACCESS_TOKEN_EXPIRY = "900"
 REFRESH_TOKEN_EXPIRY = "604800"
-GOOGLE_CLIENT_ID = ""
+# Client OAuth Google (public, identique a NEXT_PUBLIC_GOOGLE_CLIENT_ID du front) : le
+# backend verifie que chaque access_token Google a ete emis POUR ce client (audience).
+# Vide = connexion Google refusee (fail closed).
+GOOGLE_CLIENT_ID = "932052636841-s1rt35kjjo3t6eke229k73rt7n5m2kj7.apps.googleusercontent.com"
 APPLE_CLIENT_ID = ""
 POLICY_VERSION = "v1.0.0"
+# Cloudflare Turnstile (anti-robots inscription + formulaires publics) :
+#   off     = aucune verification (defaut tant que le widget n'est pas deploye cote front)
+#   monitor = verifie si un jeton est fourni, journalise les echecs, ne bloque pas
+#   enforce = jeton obligatoire et valide (secret TURNSTILE_SECRET_KEY requis)
+TURNSTILE_MODE = "off"
 # Paiements Stripe (secrets STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET via `wrangler secret put`)
 SITE_URL = "https://race-up.net"
 STRIPE_INVOICE_CREATION = "true"
@@ -47,7 +68,10 @@ EMAIL_ADMIN = "raceup.co@gmail.com"
 DASHBOARD_URL = "https://raceup-backend-api.jacqueslucas-m2101.workers.dev/dashboard"
 
 # Observabilité Cloudflare
+# Logs actives : sans eux, une 500 en production est impossible a diagnostiquer.
 [observability]
+enabled = true
 [observability.logs]
-enabled = false
+enabled = true
 invocation_logs = true
+head_sampling_rate = 1

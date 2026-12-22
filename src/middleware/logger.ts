@@ -1,5 +1,23 @@
 import type { Context, Next } from 'hono';
 import type { AppType } from '../types';
+import { getClientIP } from '../utils/hash';
+
+// Chaque ligne journalisee = une ecriture D1. Pour tenir la charge (robots, scanners,
+// pics de trafic), on ne garde que ce qui a une valeur d'analyse ou de securite.
+
+// Lectures publiques tres frequentes et sans interet une fois reussies
+const QUIET_GET_PATHS = new Set([
+  '/api/health',
+  '/api/maintenance',
+  '/api/reviews/public',
+  '/api/payments/config',
+  '/robots.txt',
+  '/favicon.ico',
+]);
+
+// Scanners automatiques (wp-login.php, .env, phpmyadmin...) : leurs 404 hors API et hors
+// dashboard sont echantillonnes (10 %) — on garde la tendance sans saturer la table.
+const SCANNER_404_SAMPLE_RATE = 0.1;
 
 export async function loggerMiddleware(
   c: Context<AppType>,
@@ -9,11 +27,25 @@ export async function loggerMiddleware(
 
   await next();
 
+  const method = c.req.method;
+  // Pre-vols CORS et HEAD : aucune information utile
+  if (method === 'OPTIONS' || method === 'HEAD') return;
+
   const duration = Date.now() - start;
   const path = new URL(c.req.url).pathname;
+  const status = c.res.status;
 
-  // Skip logging dashboard asset requests and the login page itself
-  if (path === '/dashboard/login' && c.req.method === 'GET') return;
+  // Page de connexion du dashboard (affichage) : bruit
+  if (path === '/dashboard/login' && method === 'GET') return;
+  if (method === 'GET' && status < 400 && QUIET_GET_PATHS.has(path)) return;
+  if (
+    status === 404 &&
+    !path.startsWith('/api/') &&
+    !path.startsWith('/dashboard') &&
+    Math.random() >= SCANNER_404_SAMPLE_RATE
+  ) {
+    return;
+  }
 
   // Extract user_id from JWT payload if available
   let userId: string | null = null;
@@ -26,7 +58,7 @@ export async function loggerMiddleware(
 
   // Extract error message for failed requests
   let error: string | null = null;
-  if (c.res.status >= 400) {
+  if (status >= 400) {
     try {
       const cloned = c.res.clone();
       const body = await cloned.text();
@@ -36,21 +68,22 @@ export async function loggerMiddleware(
     }
   }
 
-  const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? null;
+  const ip = getClientIP(c.req.raw.headers);
   const country = c.req.header('cf-ipcountry') ?? null;
-  const userAgent = c.req.header('user-agent') ?? null;
+  // Bornes de taille : un user-agent ou un chemin geant ne doit pas gonfler la table
+  const userAgent = c.req.header('user-agent')?.substring(0, 300) ?? null;
 
   // Fire-and-forget: don't block the response
   const logPromise = c.env.DB.prepare(
     'INSERT INTO request_logs (method, path, status_code, duration_ms, user_id, ip, country, user_agent, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
     .bind(
-      c.req.method,
-      path,
-      c.res.status,
+      method,
+      path.substring(0, 500),
+      status,
       duration,
       userId,
-      ip,
+      ip === 'unknown' ? null : ip,
       country,
       userAgent,
       error,
