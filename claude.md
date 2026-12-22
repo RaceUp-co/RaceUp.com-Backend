@@ -31,7 +31,7 @@ Ce fichier est ta **carte**. Sers-t'en pour aller droit au but au lieu d'explore
 
 ## Stack
 
-- Hono 4.7+, Zod 3.24+ (@hono/zod-validator), TypeScript 5.7+, Stripe SDK 22 (API `2026-03-25.dahlia`, client fetch + SubtleCrypto)
+- Hono 4.13+, **Zod 4** (@hono/zod-validator 0.9 — `errorMap` → `error`, `z.record` a 2 arguments), TypeScript 5.7+, Stripe SDK 22 (API `2026-03-25.dahlia`, client fetch + SubtleCrypto)
 - Cloudflare Workers (wrangler 4.0+)
 - D1 Database: `RaceUp-User-Data` (SQLite)
 - R2 Bucket: `raceup-project-files`
@@ -42,7 +42,7 @@ Ce fichier est ta **carte**. Sers-t'en pour aller droit au but au lieu d'explore
 
 ```
 src/
-├── index.ts              Point d'entree, security headers, CORS, error handlers
+├── index.ts              Point d'entree, security headers, CORS, bodyLimit (100 Ko / 1 Mo webhooks / 100 Mo uploads), onError (HTTPException → 4xx), export { fetch, scheduled }
 ├── types.ts              Bindings, Variables, User, Project, Ticket, etc.
 ├── routes/
 │   ├── auth.ts           Auth endpoints (register, login, OAuth, refresh, me, logout, delete) + security logging
@@ -89,8 +89,8 @@ src/
 ├── middleware/
 │   ├── auth.ts           Bearer JWT verification → injecte jwtPayload
 │   ├── admin.ts          Role check (admin/super_admin) → injecte currentUser
-│   ├── logger.ts         Request logging → D1 request_logs (fire-and-forget)
-│   └── rate-limit.ts     rateLimit(limiter, scope) : 429 RATE_LIMITED par IP (AUTH 10/min, FORMS 5/min)
+│   ├── logger.ts         Request logging → D1 request_logs (fire-and-forget ; ignore OPTIONS/HEAD, GET publics reussis, 90 % des 404 de scanners)
+│   └── rate-limit.ts     rateLimit(limiter, scope) : 429 RATE_LIMITED par IP (AUTH 10/min, FORMS 5/min, API 120/min)
 ├── services/
 │   ├── password.ts       PBKDF2-SHA-256 hash + timing-safe verify
 │   ├── token.ts          JWT HS256 (access) + opaque 64-byte (refresh) + SHA-256 hash
@@ -100,7 +100,9 @@ src/
 │   ├── file.ts           CRUD fichiers metadata D1 + helpers R2
 │   ├── analytics.ts      Stats admin (inscriptions, pages vues, dashboard overview)
 │   ├── security.ts       Security event logging → D1 security_events (fire-and-forget)
-│   ├── oauth.ts          Verification Google (userinfo API) + Apple (JWKS RS256)
+│   ├── abuse.ts          Anti-abus : domaines jetables, honeypot, quota par IP, Turnstile (checkHuman)
+│   ├── retention.ts      Purge planifiee (cron quotidien) des journaux + jetons expires
+│   ├── oauth.ts          Verification Google (tokeninfo : audience + email_verified, puis userinfo) + Apple (JWKS RS256)
 │   ├── cookies.ts        Cookie HttpOnly raceup_session (refresh token)
 │   ├── support.ts        CRUD support tickets (create, list, getById, close)
 │   ├── consent.ts        Consentement RGPD (create, getCurrent, withdraw, list, stats, timeSeries, breakdown, exportCsv, exportJson)
@@ -113,11 +115,12 @@ src/
 │   ├── notify.ts         **Point d'entrée des emails** : les routes appellent notifyX(), jamais sendEmail
 │   └── review.ts         CRUD avis + modération (visibilité) + toPublicReview
 ├── validators/
-│   ├── auth.ts           Schemas Zod (register, login, OAuth)
+│   ├── hook.ts           validationHook — À PASSER À CHAQUE zValidator (format d'erreur standard)
+│   ├── auth.ts           Schemas Zod (register, login, OAuth) + emailRule / honeypotRule / turnstileRule partagees
 │   ├── admin.ts          Schemas Zod (projets, role update)
 │   ├── support.ts        Schemas Zod (support ticket creation, filters)
 │   ├── consent.ts        Schemas Zod (consent input, withdraw, status query)
-│   ├── payments.ts       Schemas Zod paiements + validationHook (erreurs au format standard)
+│   ├── payments.ts       Schemas Zod paiements
 │   └── reviews.ts        Schemas Zod avis (création, édition, visibilité ; lien http(s) uniquement)
 ├── utils/
 │   ├── hash.ts           hashIP (SHA-256 + sel CONSENT_SALT, RGPD) + getClientIP (headers CF)
@@ -136,7 +139,8 @@ db/
     ├── 008-maintenance.sql      Table maintenance_state (mono-ligne, mode maintenance)
     ├── 009-orders.sql           Tables orders (paiements Stripe) + stripe_customers
     ├── 010-emails.sql           users.email_verified_at + tables email_tokens, email_deliveries
-    └── 011-reviews.sql           Table reviews (avis clients, modérés avant publication)
+    ├── 011-reviews.sql           Table reviews (avis clients, modérés avant publication)
+    └── 012-abuse-indexes.sql     Index anti-abus + purge (idempotent)
 docs/
 ├── architecture.md       Documentation complete (source de verite)
 └── TODO.md               Roadmap
@@ -170,7 +174,7 @@ docs/
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| POST | / | Cree projet (service_type, name, tier?) |
+| POST | / | Cree projet — **staff uniquement** (`403 PROJECT_CREATION_RESTRICTED` pour un client : projet = acompte payé ou devis) |
 | GET | / | Liste projets user (non archives) |
 | GET | /:id | Detail projet (owner ou admin) |
 | PATCH | /:id | Renomme (name) |
@@ -438,6 +442,8 @@ Codes: UNAUTHORIZED(401), FORBIDDEN(403), NOT_FOUND(404), EMAIL_ALREADY_EXISTS(4
 - Cookie: raceup_session, HttpOnly, Secure(prod), SameSite=Lax, domain .raceup.com(prod)
 - Password: PBKDF2-SHA-256, 50K iterations, salt 16 bytes, verify timing-safe
 
+**Anti-abus (audit 2026-12)**: inscription = domaines jetables refusés + honeypot `website` + 5/24 h/IP + Turnstile optionnel ; support = honeypot (faux succès) + 3 demandes/24 h/adresse + accusé de réception SANS reprise du message ; coupe-circuits horaires sur les emails internes (`isFlooded` dans notify.ts) ; max 5 acomptes en attente/24 h/client, sessions Checkout 1 h. OAuth Google : audience vérifiée (sinon prise de contrôle de compte), staff refusé en OAuth. CORS : `race-up.net` + www UNIQUEMENT (+ localhost si API locale). **Toute nouvelle route publique : rateLimit + bornes Zod + validationHook.**
+
 **Anti brute-force**: limiteur par IP (Workers Rate Limiting, approximatif) + verrou déterministe par email : 10 échecs / 15 min → 429 (`isLoginLocked`, services/security.ts), partagé API + dashboard. Les échecs de login sont journalisés avec `await` (alimentent le verrou).
 
 **Dashboard anti-XSS**: `DataTable` échappe toute chaîne ; HTML dans une cellule UNIQUEMENT via `html\`...\`` (hono/html, auto-échappement). Jamais de HTML par concaténation (noms de projets, erreurs journalisées, consent_id = données tierces). Login dashboard : `?error=` = codes connus seulement.
@@ -460,7 +466,9 @@ vars: ENVIRONMENT=production, ACCESS_TOKEN_EXPIRY=900, REFRESH_TOKEN_EXPIRY=6048
       POLICY_VERSION=v1.0.0, GOOGLE_CLIENT_ID, APPLE_CLIENT_ID,
       SITE_URL=https://race-up.net, STRIPE_INVOICE_CREATION=true
 secrets: JWT_SECRET, CONSENT_SALT (hash IP RGPD), STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET (optionnels) — via wrangler secret put
-ratelimits: AUTH_RATE_LIMITER (10/60s), FORMS_RATE_LIMITER (5/60s) — bindings Workers Rate Limiting
+ratelimits: AUTH_RATE_LIMITER (10/60s), FORMS_RATE_LIMITER (5/60s), API_RATE_LIMITER (120/60s) — bindings Workers Rate Limiting
+vars anti-robot: TURNSTILE_MODE=off|monitor|enforce (+ secret TURNSTILE_SECRET_KEY) ; GOOGLE_CLIENT_ID = client public du front (vide = Google refusé)
+triggers: crons = ["17 3 * * *"] → scheduled() → services/retention.ts (test local : wrangler dev --test-scheduled puis GET /__scheduled)
 ```
 
 ## Commandes

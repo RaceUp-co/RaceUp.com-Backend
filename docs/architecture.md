@@ -58,7 +58,7 @@ Client (raceup.com)
 
 ```
 src/
-├── index.ts                 Point d'entree, security headers, CORS, error handlers, montage routes
+├── index.ts                 Point d'entree, security headers, CORS, limites de taille des corps, error handlers (HTTPException -> 4xx), montage routes, export { fetch, scheduled } (cron de purge)
 ├── types.ts                 Types TS : Bindings, Variables, AppType, User, Project, Ticket, etc.
 ├── routes/
 │   ├── auth.ts              Endpoints auth : register, login, refresh, logout, delete, me + security logging
@@ -109,8 +109,8 @@ src/
 ├── middleware/
 │   ├── auth.ts              Verification Bearer JWT, injection du payload dans le contexte
 │   ├── admin.ts             Verification role admin/super_admin
-│   ├── logger.ts            Request logging → D1 request_logs (fire-and-forget)
-│   └── rate-limit.ts        Limitation de debit par IP (bindings Workers Rate Limiting)
+│   ├── logger.ts            Request logging → D1 request_logs (fire-and-forget) — ignore OPTIONS/HEAD, GET publics frequents reussis, 404 de scanners echantillonnes a 10 %
+│   └── rate-limit.ts        Limitation de debit par IP (bindings Workers Rate Limiting : AUTH, FORMS, API)
 ├── services/
 │   ├── password.ts          hashPassword / verifyPassword (PBKDF2, comparaison timing-safe)
 │   ├── token.ts             Generation JWT access + refresh token opaque + hash SHA-256
@@ -124,7 +124,9 @@ src/
 │   ├── stripe.ts            Client Stripe Workers, verification webhook, client Stripe par user (stripe_customers)
 │   ├── support.ts           CRUD D1 : support_tickets (public, sans FK users)
 │   ├── security.ts          Security event logging → D1 security_events (fire-and-forget)
-│   ├── oauth.ts             OAuth Google/Apple
+│   ├── abuse.ts             Anti-abus formulaires publics : domaines jetables, champ piege, quotas par IP, Cloudflare Turnstile (off/monitor/enforce)
+│   ├── retention.ts         Purge planifiee (cron quotidien) des journaux et jetons expires
+│   ├── oauth.ts             OAuth Google (tokeninfo : audience + email_verified) / Apple (JWKS RS256)
 │   ├── cookies.ts           Gestion cookies refresh token
 │   ├── consent.ts           Logique metier consent : create, get, history, withdraw, list, stats, exportCsv (async gen)
 │   ├── email.ts             Envoi Resend (fetch, sans SDK) + journal email_deliveries + stats
@@ -132,11 +134,12 @@ src/
 │   ├── notify.ts            Orchestration des notifications : destinataire, langue, cle d'idempotence
 │   └── review.ts            CRUD avis + moderation (visibilite) + vue publique
 └── validators/
-    ├── auth.ts              Schemas Zod pour auth
+    ├── hook.ts              validationHook : format d'erreur standard pour TOUS les zValidator
+    ├── auth.ts              Schemas Zod pour auth (champs bornes, email normalise, honeypot + jeton Turnstile)
     ├── admin.ts             Schemas Zod pour admin
     ├── support.ts           Schemas Zod pour support tickets
     ├── consent.ts           Schemas Zod pour consent (create, withdraw, list filters)
-    └── payments.ts          Schemas Zod paiements (checkout, filtres) + validationHook (format d'erreur standard)
+    └── payments.ts          Schemas Zod paiements (checkout, filtres)
 
 scripts/
 └── stripe-setup.mjs         Active Stripe en une commande : webhook + secrets wrangler (npm run stripe:setup)
@@ -150,6 +153,7 @@ db/
     ├── 006-security-events.sql  Table: security_events + index (audit logging)
     ├── 010-emails.sql           users.email_verified_at + tables email_tokens, email_deliveries
     ├── 011-reviews.sql          Table reviews (avis clients moderes)
+    ├── 012-abuse-indexes.sql    Index anti-abus + purge (security_events type/ip, support email, email_deliveries template, refresh_tokens expiry)
     ├── 007-cookie-consents.sql  Table: cookie_consents + index (registre RGPD des consentements)
     ├── 008-maintenance.sql      Table: maintenance_state (mono-ligne)
     └── 009-orders.sql           Tables: orders (paiements Stripe) + stripe_customers
@@ -303,12 +307,12 @@ email_deliveries (id PK, resend_id UNIQUE, template, recipient, user_id, subject
 
 | Methode | Route | Description | Auth |
 |---------|-------|-------------|------|
-| POST | /register | Inscription | Non |
+| POST | /register | Inscription — anti-abus : champ piege `website`, Turnstile optionnel (`turnstile_token`), domaines jetables refuses (`400 EMAIL_DOMAIN_NOT_ALLOWED`), max 5 inscriptions / 24 h / IP (`429`) | Non |
 | POST | /login | Connexion (+ security log) | Non |
-| POST | /google | OAuth Google | Non |
-| POST | /apple | OAuth Apple | Non |
-| POST | /refresh | Rafraichir tokens | Non |
-| POST | /refresh-session | Refresh via cookie HttpOnly | Non |
+| POST | /google | OAuth Google — jeton verifie via tokeninfo (audience = `GOOGLE_CLIENT_ID`, non expire, `email_verified`), refuse si `GOOGLE_CLIENT_ID` vide ; comptes staff refuses (`403 PASSWORD_LOGIN_REQUIRED`) | Non |
+| POST | /apple | OAuth Apple (audience = `APPLE_CLIENT_ID`, refuse si vide ; email verifie ; staff refuse) | Non |
+| POST | /refresh | Rafraichir tokens — rotation ATOMIQUE (`DELETE ... RETURNING`), 120/min/IP | Non |
+| POST | /refresh-session | Refresh via cookie HttpOnly (meme rotation atomique, format du jeton verifie) | Non |
 | GET | /me | Profil utilisateur | Oui |
 | PATCH | /me | Update profil | Oui |
 | POST | /change-password | Changer mot de passe | Oui |
@@ -326,7 +330,7 @@ email_deliveries (id PK, resend_id UNIQUE, template, recipient, user_id, subject
 | Methode | Route | Description | Acces |
 |---------|-------|-------------|-------|
 | GET | / | Liste projets du user | Owner |
-| POST | / | Creer un projet | Owner |
+| POST | / | Creer un projet — **staff uniquement** (`403 PROJECT_CREATION_RESTRICTED` pour un client : un projet nait du paiement de l'acompte ou d'un devis) | Admin |
 | GET | /:id | Detail projet | Owner ou Admin |
 | PATCH | /:id | Renommer | Owner ou Admin |
 | DELETE | /:id | Archiver (soft delete) | Owner ou Admin |
@@ -391,6 +395,8 @@ Voir la section **Paiements Stripe** ci-dessous (flux, statuts, securite).
 | Methode | Route | Description | Auth |
 |---------|-------|-------------|------|
 | POST | / | Creer un ticket support | Non |
+
+**Anti-abus :** `FORMS_RATE_LIMITER` (5/min/IP) + champ piege `website` (faux succes, rien n'est stocke) + Turnstile optionnel + domaines jetables refuses + **3 demandes max / 24 h par adresse** (`429 TOO_MANY_REQUESTS`). L'accuse de reception ne reprend PLUS le message (sinon : relais de spam signe race-up.net) et il est plafonne (3 / 24 h par destinataire, 30 / h au total).
 
 **Categories :** `account_issue`, `account_hacked`, `project_inaccessible`, `bug`, `billing`, `gdpr`, `question`, `other`, `quote_request` (demande de devis : page contact / configurateur)
 
@@ -804,19 +810,29 @@ Cela permet aux admins de consulter et gerer tous les projets depuis le dashboar
 
 | Mesure | Implementation |
 |--------|---------------|
-| Security Headers | X-Content-Type-Options: nosniff, X-Frame-Options: DENY, X-XSS-Protection, Referrer-Policy, Permissions-Policy |
+| Security Headers | X-Content-Type-Options: nosniff, X-Frame-Options: DENY, X-XSS-Protection: 0 (filtre obsolete), Referrer-Policy, Permissions-Policy, X-Robots-Tag: noindex (+ `/robots.txt` Disallow) |
 | Hachage MDP | PBKDF2-SHA-256, 50K iterations, salt 16 bytes |
 | Timing-safe | Comparaison XOR bit-a-bit (anti timing attack) |
 | Anti-enumeration | Message identique pour email/MDP incorrect |
-| Refresh rotation | Chaque usage invalide l'ancien token |
+| Refresh rotation | Chaque usage invalide l'ancien token — **atomique** (`DELETE ... RETURNING user_id`) : deux requetes concurrentes avec le meme jeton ne peuvent pas obtenir deux sessions |
 | Tokens hashes | Refresh tokens stockes en SHA-256, pas en clair |
 | SQL injection | Requetes parametrees exclusivement (`prepare().bind()`) |
-| Validation | Toutes les entrees validees par Zod avant traitement |
-| CORS | Origines du site (`race-up.net`, `raceup.com`, www), previews `*.raceup-com.pages.dev`, `http://localhost[:port]` (regex stricte : `localhost.attaquant.com` refuse) — `utils/origins.ts` |
-| Rate limiting | Workers Rate Limiting par IP (`middleware/rate-limit.ts`) : `AUTH_RATE_LIMITER` 10/min (register, login, OAuth, suppression de compte, login dashboard, paiements), `FORMS_RATE_LIMITER` 5/min (support / devis) → `429 RATE_LIMITED` |
+| Validation | Toutes les entrees validees par Zod 4 avant traitement, tous les champs texte bornes ; erreurs au format standard via `validators/hook.ts` (jamais l'objet ZodError brut) |
+| Taille des corps | `hono/body-limit` (index.ts) : 100 Ko JSON/formulaires, 1 Mo webhooks, 100 Mo uploads (25 Mo pour un client, refuse sur Content-Length AVANT lecture) → `413 PAYLOAD_TOO_LARGE` |
+| Erreurs HTTP | `onError` renvoie le statut des `HTTPException` (JSON malforme → `400 BAD_REQUEST`, et non 500) |
+| OAuth Google | Audience verifiee (tokeninfo `aud`/`azp` = `GOOGLE_CLIENT_ID`) + `email_verified` + expiration : empeche la connexion avec un jeton emis pour une AUTRE application (prise de controle de compte) |
+| Rattachement OAuth | Compte email/mot de passe jamais confirme + connexion Google/Apple de la meme adresse → mot de passe invalide et sessions revoquees avant rattachement (anti pre-detournement). Comptes staff : OAuth refuse |
+| Inscription | Domaines jetables/reserves refuses, champ piege, 5 inscriptions / 24 h / IP (`security_events.register`), Turnstile optionnel |
+| Projets | Creation reservee au staff ; un client obtient un projet en payant l'acompte (fulfillOrder) ou via devis |
+| Paiements | Max 5 acomptes en attente / 24 h / client (`429 TOO_MANY_PENDING_ORDERS`), sessions Checkout expirees apres 1 h, statut de session limite a 120/min/IP |
+| Emails | Prenoms filtres dans les formules d'appel (`safeGreetingName`), coupe-circuits horaires sur les notifications internes et accuses de reception (`countRecentDeliveries`) |
+| Dashboard | Cookie signe avec une cle DERIVEE de JWT_SECRET (separation des usages), role relu en base a chaque requete (un admin retrograde perd l'acces immediatement) |
+| Retention | Cron quotidien (`services/retention.ts`) : request_logs 90 j, security_events 1 an, page_views 13 mois, email_deliveries 1 an, refresh/email tokens expires. Jamais purges : orders, cookie_consents, comptes, projets |
+| CORS | Origines detenues par RaceUp uniquement : `https://race-up.net`, `https://www.race-up.net` ; `http://localhost[:port]` accepte SEULEMENT si l'API tourne elle-meme en local. (`raceup.com` — domaine tiers — et `*.raceup-com.pages.dev` — projet inexistant, donc reservable par n'importe qui — retires en 2026-12 : le CORS est en `credentials: true`) — `utils/origins.ts` |
+| Rate limiting | Workers Rate Limiting par IP (`middleware/rate-limit.ts`) : `AUTH_RATE_LIMITER` 10/min (register, login, OAuth, suppression de compte, login dashboard, paiements), `FORMS_RATE_LIMITER` 5/min (support / devis, tickets et messages de projet), `API_RATE_LIMITER` 120/min (refresh, pages vues, consentement, statut de paiement, uploads) → `429 RATE_LIMITED` |
 | XSS dashboard | Cellules echappees par defaut, HTML uniquement via `html\`\`` (auto-echappement) |
 | Verrou de connexion | 10 echecs par EMAIL sur 15 min → `429` (API + dashboard, compteur partage via `security_events`, quelle que soit l'IP ; emails inexistants comptes de la meme facon = pas d'enumeration). Le limiteur par IP de Cloudflare est approximatif sur les rafales courtes, ce verrou est deterministe |
-| Upload validation | MIME type + taille verifie cote serveur (non-admin) |
+| Upload validation | MIME type + taille verifie cote serveur (non-admin) ; extension de la cle R2 assainie (`[a-z0-9]{1,10}`), nom d'origine borne (200) ; fichiers R2 supprimes a la suppression du compte (y compris par l'utilisateur lui-meme) |
 | IDs | UUID v4 non predictibles (`crypto.randomUUID()`) |
 | Security audit | Logging des login, suppressions, changements de role dans `security_events` |
 
@@ -862,4 +878,10 @@ Cela permet aux admins de consulter et gerer tous les projets depuis le dashboar
 | EMAIL_ADMIN | Env var | Destinataire des notifications internes (`raceup.co@gmail.com`) |
 | DASHBOARD_URL | Env var | Base des liens vers le dashboard dans les emails internes |
 | AUTH_RATE_LIMITER | Rate limit | 10 requetes / 60 s par IP et par endpoint sensible |
-| FORMS_RATE_LIMITER | Rate limit | 5 requetes / 60 s par IP (formulaires publics) |
+| FORMS_RATE_LIMITER | Rate limit | 5 requetes / 60 s par IP (formulaires publics, tickets de projet) |
+| API_RATE_LIMITER | Rate limit | 120 requetes / 60 s par IP (endpoints publics a fort volume) |
+| GOOGLE_CLIENT_ID | Env var | Client OAuth Google (public, = `NEXT_PUBLIC_GOOGLE_CLIENT_ID` du front). Vide → connexion Google refusee |
+| APPLE_CLIENT_ID | Env var | Service ID Apple. Vide → connexion Apple refusee |
+| TURNSTILE_SECRET_KEY | Secret (optionnel) | Secret du widget Cloudflare Turnstile |
+| TURNSTILE_MODE | Env var | `off` (defaut) / `monitor` / `enforce` — verification anti-robot de l'inscription et du support |
+| Cron `17 3 * * *` | Trigger | Purge quotidienne (`services/retention.ts`, handler `scheduled` de `index.ts`) |
